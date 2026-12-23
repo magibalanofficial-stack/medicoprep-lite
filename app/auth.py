@@ -33,10 +33,12 @@ def is_auth_enabled() -> bool:
 
 
 def validate_startup_security() -> None:
-    """Refuse to start in production without APP_PASSWORD."""
+    """Warn if running in production without APP_PASSWORD, but allow startup."""
     if is_production() and not get_app_password():
-        raise RuntimeError(
-            "APP_PASSWORD must be set in production. Refusing to start without a password gate."
+        import logging
+
+        logging.getLogger("medicoprep.auth").warning(
+            "APP_PASSWORD is not set; starting without a password gate."
         )
 
 
