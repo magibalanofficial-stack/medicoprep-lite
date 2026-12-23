@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -12,12 +13,12 @@ REVISION_LADDER_DAYS = (1, 3, 7, 14, 30)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
-DB_PATH = DATA_DIR / "medicoprep.db"
+DB_PATH = Path(os.environ["MEDICOPREP_DB_PATH"]) if os.environ.get("MEDICOPREP_DB_PATH") else DATA_DIR / "medicoprep.db"
 
 
 @contextmanager
 def get_connection() -> Iterator[sqlite3.Connection]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -712,6 +713,267 @@ def get_progress_summary(
         "approved_count": approved_count,
         "due_count": due_count,
         "recent_attempts": recent_attempts,
+    }
+
+
+def get_document_map(
+    doc_id: int,
+    now_iso: str | None = None,
+) -> dict[str, Any] | None:
+    """Return real per-page Living Book Map metrics and next recommended task."""
+    from app.question_gen import split_into_knowledge_units
+
+    if now_iso is None:
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    doc = get_document(doc_id)
+    if doc is None:
+        return None
+
+    with get_connection() as conn:
+        # Per-page test attempt aggregates
+        ans_rows = conn.execute(
+            """
+            SELECT
+                q.page_number,
+                q.unit_index,
+                COUNT(ta.id) AS attempts,
+                COALESCE(SUM(ta.is_correct), 0) AS correct
+            FROM test_answers ta
+            JOIN questions q ON q.id = ta.question_id
+            WHERE q.document_id = ?
+            GROUP BY q.page_number, q.unit_index
+            """,
+            (doc_id,),
+        ).fetchall()
+
+        rev_rows = conn.execute(
+            """
+            SELECT
+                q.id AS question_id,
+                q.page_number,
+                q.unit_index,
+                rs.interval_days,
+                rs.next_due_at
+            FROM revision_state rs
+            JOIN questions q ON q.id = rs.question_id
+            WHERE q.document_id = ? AND q.review_status = 'approved'
+            """,
+            (doc_id,),
+        ).fetchall()
+
+    unit_stats: dict[tuple[int, int], dict[str, int]] = {}
+    for row in ans_rows:
+        key = (row["page_number"], row["unit_index"])
+        unit_stats[key] = {
+            "attempts": int(row["attempts"] or 0),
+            "correct": int(row["correct"] or 0),
+        }
+
+    due_by_page: dict[int, int] = {}
+    due_by_unit: dict[tuple[int, int], bool] = {}
+    total_due = 0
+    for row in rev_rows:
+        if row["next_due_at"] and row["next_due_at"] <= now_iso:
+            pnum = row["page_number"]
+            due_by_page[pnum] = due_by_page.get(pnum, 0) + 1
+            due_by_unit[(pnum, row["unit_index"])] = True
+            total_due += 1
+
+    map_pages: list[dict[str, Any]] = []
+    total_units = 0
+    total_units_assessed = 0
+    total_attempts = 0
+    total_correct = 0
+    pending_gen_pages = 0
+    backfill_updates: list[tuple[int, int, int]] = []
+
+    for page in doc["pages"]:
+        pnum = page["page_number"]
+        raw_units = split_into_knowledge_units(page["text_content"])
+        unit_count = len(raw_units)
+        if unit_count > 0:
+            backfill_updates.append((unit_count, doc_id, pnum))
+
+        q_list = page["questions"]
+        q_by_unit: dict[int, list[dict[str, Any]]] = {}
+        approved_count = 0
+        pending_review_count = 0
+        for q in q_list:
+            q_by_unit.setdefault(q["unit_index"], []).append(q)
+            if q["review_status"] == "approved":
+                approved_count += 1
+            elif q["review_status"] == "pending":
+                pending_review_count += 1
+
+        page_units: list[dict[str, Any]] = []
+        page_attempts = 0
+        page_correct = 0
+        page_units_assessed = 0
+
+        for idx, unit_text in enumerate(raw_units, start=1):
+            st = unit_stats.get((pnum, idx), {"attempts": 0, "correct": 0})
+            page_attempts += st["attempts"]
+            page_correct += st["correct"]
+            is_assessed = st["attempts"] > 0
+            if is_assessed:
+                page_units_assessed += 1
+
+            unit_qs = q_by_unit.get(idx, [])
+            page_units.append(
+                {
+                    "unit_index": idx,
+                    "text": unit_text,
+                    "question_count": len(unit_qs),
+                    "approved_count": sum(
+                        1 for uq in unit_qs if uq["review_status"] == "approved"
+                    ),
+                    "pending_count": sum(
+                        1 for uq in unit_qs if uq["review_status"] == "pending"
+                    ),
+                    "attempts": st["attempts"],
+                    "correct": st["correct"],
+                    "assessed": is_assessed,
+                    "is_due": bool(due_by_unit.get((pnum, idx), False)),
+                }
+            )
+
+        coverage_pct = (
+            round((page_units_assessed / unit_count) * 100, 1)
+            if unit_count > 0
+            else 0.0
+        )
+        accuracy_pct: float | None = (
+            round((page_correct / page_attempts) * 100, 1)
+            if page_attempts > 0
+            else None
+        )
+        if page_attempts == 0:
+            accuracy_band = "untested"
+        elif accuracy_pct is not None and accuracy_pct < 50.0:
+            accuracy_band = "low"
+        elif accuracy_pct is not None and accuracy_pct < 80.0:
+            accuracy_band = "mid"
+        else:
+            accuracy_band = "high"
+
+        if page["questions_status"] == "pending":
+            pending_gen_pages += 1
+
+        total_units += unit_count
+        total_units_assessed += page_units_assessed
+        total_attempts += page_attempts
+        total_correct += page_correct
+
+        clean_text = re.sub(r"\s+", " ", page["text_content"]).strip()
+        if len(clean_text) > 220:
+            truncated = clean_text[:220]
+            last_space = truncated.rfind(" ")
+            text_preview = (truncated[:last_space] if last_space > 80 else truncated).rstrip(" ,;:-") + "…"
+        else:
+            text_preview = clean_text
+        map_pages.append(
+            {
+                "page_number": pnum,
+                "unit_count": unit_count,
+                "units_assessed": page_units_assessed,
+                "coverage_pct": coverage_pct,
+                "attempts": page_attempts,
+                "correct": page_correct,
+                "accuracy_pct": accuracy_pct,
+                "accuracy_band": accuracy_band,
+                "due_count": due_by_page.get(pnum, 0),
+                "needs_manual_check": page["needs_manual_check"],
+                "flag_reasons": page["flag_reasons"],
+                "questions_status": page["questions_status"],
+                "question_count": len(q_list),
+                "approved_count": approved_count,
+                "pending_review_count": pending_review_count,
+                "rejected_count": page["rejected_count"],
+                "text_preview": text_preview,
+                "units": page_units,
+            }
+        )
+
+    if backfill_updates:
+        with get_connection() as conn:
+            conn.executemany(
+                "UPDATE pages SET unit_count = ? WHERE document_id = ? AND page_number = ?",
+                backfill_updates,
+            )
+
+    overall_coverage_pct = (
+        round((total_units_assessed / total_units) * 100, 1)
+        if total_units > 0
+        else 0.0
+    )
+    overall_accuracy_pct: float | None = (
+        round((total_correct / total_attempts) * 100, 1)
+        if total_attempts > 0
+        else None
+    )
+
+    if total_due > 0:
+        next_task = {
+            "action": "test_due",
+            "label": "Continue",
+            "detail": f"{total_due} revision{'s' if total_due != 1 else ''} due now",
+            "target_tab": "test",
+            "mode": "due",
+        }
+    elif doc["pending_review_count"] > 0:
+        cnt = doc["pending_review_count"]
+        next_task = {
+            "action": "review",
+            "label": "Continue",
+            "detail": f"{cnt} question{'s' if cnt != 1 else ''} awaiting review",
+            "target_tab": "review",
+            "mode": None,
+        }
+    elif pending_gen_pages > 0:
+        next_task = {
+            "action": "generate",
+            "label": "Continue",
+            "detail": f"{pending_gen_pages} page{'s' if pending_gen_pages != 1 else ''} ready for question generation",
+            "target_tab": "extract",
+            "mode": None,
+        }
+    elif doc["approved_count"] > 0:
+        cnt = doc["approved_count"]
+        next_task = {
+            "action": "test_all",
+            "label": "Continue",
+            "detail": f"Practice {cnt} approved question{'s' if cnt != 1 else ''}",
+            "target_tab": "test",
+            "mode": "all",
+        }
+    else:
+        next_task = {
+            "action": "extract",
+            "label": "Continue",
+            "detail": "Inspect extracted pages",
+            "target_tab": "extract",
+            "mode": None,
+        }
+
+    return {
+        "document_id": doc_id,
+        "filename": doc["filename"],
+        "page_count": doc["page_count"],
+        "flagged_count": doc["flagged_count"],
+        "uploaded_at": doc["uploaded_at"],
+        "total_units": total_units,
+        "units_assessed": total_units_assessed,
+        "coverage_pct": overall_coverage_pct,
+        "total_attempts": total_attempts,
+        "correct_attempts": total_correct,
+        "accuracy_pct": overall_accuracy_pct,
+        "due_count": total_due,
+        "approved_count": doc["approved_count"],
+        "pending_review_count": doc["pending_review_count"],
+        "question_count": doc["question_count"],
+        "next_task": next_task,
+        "pages": map_pages,
     }
 
 

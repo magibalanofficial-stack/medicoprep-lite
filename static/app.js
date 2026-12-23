@@ -26,13 +26,66 @@
   const filterFlaggedBtn = document.getElementById("filter-flagged");
   const pagesListEl = document.getElementById("pages-list");
 
+  const tabMapBtn = document.getElementById("tab-map");
   const tabExtractBtn = document.getElementById("tab-extract");
   const tabReviewBtn = document.getElementById("tab-review");
   const tabTestBtn = document.getElementById("tab-test");
   const reviewBadgeEl = document.getElementById("review-badge");
+  const viewMapEl = document.getElementById("view-map");
   const viewExtractEl = document.getElementById("view-extract");
   const viewReviewEl = document.getElementById("view-review");
   const viewTestEl = document.getElementById("view-test");
+
+  const themeToggleBtn = document.getElementById("theme-toggle");
+  const themeIconMoon = document.getElementById("theme-icon-moon");
+  const themeIconSun = document.getElementById("theme-icon-sun");
+  const themeLabelEl = document.getElementById("theme-label");
+
+  // Living Book Map elements
+  const mapLoadingEl = document.getElementById("map-loading");
+  const mapErrorEl = document.getElementById("map-error");
+  const mapErrorTextEl = document.getElementById("map-error-text");
+  const mapRetryBtn = document.getElementById("map-retry-btn");
+  const mapEmptyEl = document.getElementById("map-empty");
+  const mapDropzoneEl = document.getElementById("map-dropzone");
+  const mapPdfInputEl = document.getElementById("map-pdf-input");
+  const mapUploadBannerEl = document.getElementById("map-upload-banner");
+  const mapUploadCtaBtn = document.getElementById("map-upload-cta");
+  const envModalEl = document.getElementById("env-modal");
+  const envModalCloseBtn = document.getElementById("env-modal-close");
+  const envModalStatusEl = document.getElementById("env-modal-status");
+  const mapContentEl = document.getElementById("map-content");
+  const mapDocSelectEl = document.getElementById("map-doc-select");
+  const mapDocMetaEl = document.getElementById("map-doc-meta");
+  const mapBookTitleEl = document.getElementById("map-book-title");
+  const mapStatCoverageEl = document.getElementById("map-stat-coverage");
+  const mapStatCoveragePctEl = document.getElementById("map-stat-coverage-pct");
+  const mapStatAccuracyEl = document.getElementById("map-stat-accuracy");
+  const mapStatAccuracySubEl = document.getElementById("map-stat-accuracy-sub");
+  const mapStatDueEl = document.getElementById("map-stat-due");
+  const mapContinueBtn = document.getElementById("map-continue-btn");
+  const mapContinueDetailEl = document.getElementById("map-continue-detail");
+  const mapGridWorkspaceEl = document.getElementById("map-grid-workspace");
+  const mapTilesEl = document.getElementById("map-tiles");
+  const previewEmptyEl = document.getElementById("preview-empty");
+  const previewContentEl = document.getElementById("preview-content");
+  const previewPageKickerEl = document.getElementById("preview-page-kicker");
+  const previewTitleEl = document.getElementById("preview-title");
+  const previewBandTagEl = document.getElementById("preview-band-tag");
+  const previewCoverageEl = document.getElementById("preview-coverage");
+  const previewAccuracyEl = document.getElementById("preview-accuracy");
+  const previewDueEl = document.getElementById("preview-due");
+  const previewQcountEl = document.getElementById("preview-qcount");
+  const previewFlagEl = document.getElementById("preview-flag");
+  const previewExcerptEl = document.getElementById("preview-excerpt");
+  const previewOpenBtn = document.getElementById("preview-open-btn");
+  const mapZoomEl = document.getElementById("map-zoom");
+  const zoomBackBtn = document.getElementById("zoom-back-btn");
+  const zoomKickerEl = document.getElementById("zoom-kicker");
+  const zoomTitleEl = document.getElementById("zoom-title");
+  const zoomSummaryEl = document.getElementById("zoom-summary");
+  const zoomFlagNoteEl = document.getElementById("zoom-flag-note");
+  const zoomUnitsListEl = document.getElementById("zoom-units-list");
 
   const reviewDocFilterEl = document.getElementById("review-doc-filter");
   const rFilterAllBtn = document.getElementById("rfilter-all");
@@ -61,7 +114,11 @@
   let flaggedOnly = false;
   let documentsCache = [];
   let isGenerating = false;
-  let activeTab = "extract";
+  let activeTab = "map";
+  let currentMapData = null;
+  let mapDocId = null;
+  let selectedTilePage = null;
+  let zoomedTilePage = null;
   let reviewStatusFilter = "all";
   let reviewDocFilter = "";
   let reviewQuestions = [];
@@ -427,16 +484,17 @@
       const data = await res.json();
       if (data.configured) {
         llmStatusPillEl.textContent = `Model: ${data.model}`;
-        llmStatusPillEl.className = "pill pill-ok";
-        llmStatusPillEl.title = ".env configured";
+        llmStatusPillEl.className = "meta-pill meta-pill-btn ok";
+        llmStatusPillEl.title = ".env configured — click for details";
+        envModalStatusEl.textContent = `Configured and ready with model "${data.model}". To change it, edit your local .env file and restart the server.`;
       } else {
-        llmStatusPillEl.textContent = ".env not configured";
-        llmStatusPillEl.className = "pill pill-warn";
-        llmStatusPillEl.title = data.message || "Missing API key or model in .env";
+        llmStatusPillEl.textContent = ".env missing";
+        llmStatusPillEl.className = "meta-pill meta-pill-btn warn";
+        llmStatusPillEl.title = "Click for .env setup steps";
       }
     } catch (_err) {
       llmStatusPillEl.textContent = ".env check failed";
-      llmStatusPillEl.className = "pill pill-warn";
+      llmStatusPillEl.className = "meta-pill meta-pill-btn warn";
     }
   }
 
@@ -547,16 +605,434 @@
     el.className = "banner hidden";
   }
 
+  function applyThemeUI() {
+    const theme = document.documentElement.getAttribute("data-theme") || "light";
+    const isDark = theme === "dark";
+    themeIconMoon.classList.toggle("hidden", isDark);
+    themeIconSun.classList.toggle("hidden", !isDark);
+    themeLabelEl.textContent = isDark ? "Light" : "Dark";
+    themeToggleBtn.setAttribute(
+      "aria-label",
+      isDark ? "Switch to light mode" : "Switch to dark mode"
+    );
+  }
+
+  function toggleTheme() {
+    const current = document.documentElement.getAttribute("data-theme") || "light";
+    const next = current === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try {
+      localStorage.setItem("medicoprep-theme", next);
+    } catch (_err) {}
+    applyThemeUI();
+  }
+
+  function showMapState(state) {
+    mapLoadingEl.classList.toggle("hidden", state !== "loading");
+    mapErrorEl.classList.toggle("hidden", state !== "error");
+    mapEmptyEl.classList.toggle("hidden", state !== "empty");
+    mapContentEl.classList.toggle("hidden", state !== "content");
+  }
+
+  function bandDisplayLabel(band) {
+    if (band === "low") return "Low";
+    if (band === "mid") return "Mid";
+    if (band === "high") return "High";
+    return "Untested";
+  }
+
+  function bandCode(band) {
+    if (band === "low") return "Low";
+    if (band === "mid") return "Mid";
+    if (band === "high") return "High";
+    return "Untested";
+  }
+
+  function cleanBookTitle(filename) {
+    return (filename || "")
+      .replace(/\.pdf$/i, "")
+      .replace(/_/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function truncateAtWord(text, maxLen = 220) {
+    const clean = (text || "").replace(/\s+/g, " ").trim();
+    if (clean.length <= maxLen) return clean;
+    const slice = clean.slice(0, maxLen);
+    const lastSpace = slice.lastIndexOf(" ");
+    const base = (lastSpace > 80 ? slice.slice(0, lastSpace) : slice).replace(/[,;:\s-]+$/, "");
+    return `${base}…`;
+  }
+
+  function syncMapDocSelect() {
+    mapDocSelectEl.innerHTML = "";
+    for (const doc of documentsCache) {
+      const opt = document.createElement("option");
+      opt.value = String(doc.id);
+      opt.textContent = cleanBookTitle(doc.filename);
+      mapDocSelectEl.appendChild(opt);
+    }
+    if (mapDocId !== null) {
+      mapDocSelectEl.value = String(mapDocId);
+    }
+  }
+
+  function renderPagePreview(page) {
+    if (!page) {
+      previewEmptyEl.classList.remove("hidden");
+      previewContentEl.classList.add("hidden");
+      return;
+    }
+
+    previewEmptyEl.classList.add("hidden");
+    previewContentEl.classList.remove("hidden");
+
+    previewPageKickerEl.textContent = `Page ${page.page_number} of ${currentMapData.page_count}`;
+    previewTitleEl.textContent =
+      page.unit_count > 0
+        ? `${page.unit_count} knowledge ${page.unit_count === 1 ? "unit" : "units"}`
+        : "No extractable units";
+
+    previewBandTagEl.className = `band-tag band-${page.accuracy_band}`;
+    previewBandTagEl.textContent = bandDisplayLabel(page.accuracy_band);
+
+    previewCoverageEl.textContent = `${page.units_assessed} / ${page.unit_count} (${Math.round(
+      page.coverage_pct
+    )}%)`;
+    previewAccuracyEl.textContent =
+      page.accuracy_pct === null
+        ? "Not tested"
+        : `${Math.round(page.accuracy_pct)}% (${page.correct}/${page.attempts})${
+            page.attempts < 3 ? " · Early result" : ""
+          }`;
+    previewDueEl.textContent = String(page.due_count);
+    previewQcountEl.textContent = `${page.approved_count}/${page.question_count} approved`;
+
+    if (page.needs_manual_check && page.flag_reasons.length > 0) {
+      previewFlagEl.textContent = `Needs manual check: ${page.flag_reasons.join(" · ")}`;
+      previewFlagEl.classList.remove("hidden");
+    } else {
+      previewFlagEl.classList.add("hidden");
+    }
+
+    previewExcerptEl.textContent =
+      page.text_preview
+        ? truncateAtWord(page.text_preview, 220)
+        : "No extractable text was found on this page.";
+    previewOpenBtn.onclick = () => openPageZoom(page.page_number);
+  }
+
+  function openPageZoom(pageNumber) {
+    if (!currentMapData) return;
+    const page = currentMapData.pages.find((p) => p.page_number === pageNumber);
+    if (!page) return;
+
+    zoomedTilePage = pageNumber;
+    mapGridWorkspaceEl.classList.add("hidden");
+    mapZoomEl.classList.remove("hidden");
+
+    zoomKickerEl.textContent = `Page ${page.page_number} · ${currentMapData.filename}`;
+    zoomTitleEl.textContent =
+      page.unit_count > 0
+        ? `${page.unit_count} Knowledge ${page.unit_count === 1 ? "Unit" : "Units"}`
+        : "No Knowledge Units";
+
+    const accText =
+      page.accuracy_pct === null
+        ? "Not tested"
+        : `${Math.round(page.accuracy_pct)}% accuracy${
+            page.attempts < 3 ? " (Early result)" : ""
+          }`;
+    zoomSummaryEl.textContent = `${page.units_assessed}/${page.unit_count} assessed · ${accText} · ${page.due_count} due`;
+
+    if (page.needs_manual_check && page.flag_reasons.length > 0) {
+      zoomFlagNoteEl.textContent = `Needs manual check: ${page.flag_reasons.join(" · ")}`;
+      zoomFlagNoteEl.classList.remove("hidden");
+    } else {
+      zoomFlagNoteEl.classList.add("hidden");
+    }
+
+    zoomUnitsListEl.innerHTML = "";
+    if (!page.units || page.units.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "preview-placeholder";
+      empty.textContent = "This page has too little extractable text to split into knowledge units.";
+      zoomUnitsListEl.appendChild(empty);
+      return;
+    }
+
+    for (const unit of page.units) {
+      const row = document.createElement("div");
+      row.className = "unit-row";
+
+      const idx = document.createElement("div");
+      idx.className = "unit-index";
+      idx.textContent = `Unit ${unit.unit_index}`;
+
+      const text = document.createElement("p");
+      text.className = "unit-text";
+      text.textContent = unit.text;
+
+      const meta = document.createElement("div");
+      meta.className = "unit-meta";
+
+      const status = document.createElement("span");
+      if (unit.is_due) {
+        status.className = "unit-status due";
+        status.textContent = "Revision due";
+      } else if (unit.assessed) {
+        status.className = "unit-status assessed";
+        status.textContent = `Assessed (${unit.correct}/${unit.attempts})`;
+      } else {
+        status.className = "unit-status untested";
+        status.textContent = "Not tested";
+      }
+
+      const qMeta = document.createElement("span");
+      qMeta.textContent = `${unit.approved_count}/${unit.question_count} approved Q`;
+
+      meta.appendChild(status);
+      meta.appendChild(qMeta);
+      row.appendChild(idx);
+      row.appendChild(text);
+      row.appendChild(meta);
+      zoomUnitsListEl.appendChild(row);
+    }
+  }
+
+  function closePageZoom() {
+    zoomedTilePage = null;
+    mapZoomEl.classList.add("hidden");
+    mapGridWorkspaceEl.classList.remove("hidden");
+  }
+
+  function createWarningSvg() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.7");
+    svg.setAttribute("aria-label", "Needs manual check");
+    const p1 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p1.setAttribute("d", "M8 2L14 13H2L8 2z");
+    const p2 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p2.setAttribute("d", "M8 6.5v3M8 11.3v.1");
+    svg.appendChild(p1);
+    svg.appendChild(p2);
+    return svg;
+  }
+
+  function renderLivingBookMap(data) {
+    currentMapData = data;
+    syncMapDocSelect();
+
+    mapBookTitleEl.textContent = cleanBookTitle(data.filename);
+    mapDocMetaEl.textContent = `${data.page_count} ${
+      data.page_count === 1 ? "page" : "pages"
+    } · ${data.flagged_count} flagged`;
+
+    mapStatCoverageEl.textContent = `${data.units_assessed} / ${data.total_units}`;
+    mapStatCoveragePctEl.textContent = `${Math.round(data.coverage_pct)}% of units assessed`;
+
+    if (data.accuracy_pct === null) {
+      mapStatAccuracyEl.textContent = "—";
+      mapStatAccuracySubEl.textContent = "Not tested yet";
+    } else {
+      mapStatAccuracyEl.textContent = `${Math.round(data.accuracy_pct)}%`;
+      mapStatAccuracySubEl.textContent = `${data.correct_attempts} / ${data.total_attempts} attempted`;
+    }
+
+    mapStatDueEl.textContent = String(data.due_count);
+
+    const task = data.next_task || { label: "Continue", detail: "", target_tab: "extract" };
+    mapContinueDetailEl.textContent = task.detail || "";
+    mapContinueBtn.onclick = () => {
+      if (task.target_tab === "test") {
+        testMode = task.mode === "due" ? "due" : "all";
+        testDocFilter = String(data.document_id);
+        switchTab("test");
+        startTest();
+      } else if (task.target_tab === "review") {
+        reviewDocFilter = String(data.document_id);
+        reviewStatusFilter = "pending";
+        switchTab("review");
+      } else {
+        switchTab("extract");
+        loadDocument(data.document_id);
+      }
+    };
+
+    mapTilesEl.innerHTML = "";
+    for (const page of data.pages) {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = `folio-tile band-${page.accuracy_band}`;
+      tile.setAttribute("role", "listitem");
+      tile.setAttribute("data-page", String(page.page_number));
+      tile.setAttribute(
+        "data-selected",
+        selectedTilePage === page.page_number ? "true" : "false"
+      );
+
+      const accText =
+        page.accuracy_pct === null ? "not tested" : `${Math.round(page.accuracy_pct)}% accuracy`;
+      tile.setAttribute(
+        "aria-label",
+        `Page ${page.page_number}, ${Math.round(page.coverage_pct)}% coverage, ${accText}${
+          page.due_count > 0 ? `, ${page.due_count} revision due` : ""
+        }${page.needs_manual_check ? ", needs manual check" : ""}`
+      );
+
+      const fill = document.createElement("div");
+      fill.className = "tile-fill";
+      // Untested pages stay as empty outlines (0% fill).
+      // Tested pages show bottom-up fill = coverage % (minimum 16% sliver so 0% accuracy is unmistakably filled).
+      if (page.accuracy_band !== "untested") {
+        const visibleHeight = page.coverage_pct > 0 ? Math.max(16, page.coverage_pct) : 16;
+        fill.style.height = `${visibleHeight}%`;
+      } else {
+        fill.style.height = "0%";
+      }
+      tile.appendChild(fill);
+
+      const top = document.createElement("div");
+      top.className = "tile-top";
+      const num = document.createElement("span");
+      num.className = "tile-page-num";
+      num.textContent = String(page.page_number);
+      top.appendChild(num);
+
+      const indicators = document.createElement("span");
+      indicators.style.display = "inline-flex";
+      indicators.style.alignItems = "center";
+      indicators.style.gap = "4px";
+      if (page.needs_manual_check) {
+        const flag = document.createElement("span");
+        flag.className = "tile-flag";
+        flag.title = "Needs manual check";
+        flag.appendChild(createWarningSvg());
+        indicators.appendChild(flag);
+      }
+      if (page.due_count > 0) {
+        const dot = document.createElement("span");
+        dot.className = "tile-due-dot";
+        dot.title = `${page.due_count} revision due`;
+        indicators.appendChild(dot);
+      }
+      top.appendChild(indicators);
+
+      const bottom = document.createElement("div");
+      bottom.className = "tile-bottom";
+      const acc = document.createElement("span");
+      acc.className = "tile-acc";
+      acc.textContent =
+        page.accuracy_pct === null ? "—" : `${Math.round(page.accuracy_pct)}%`;
+      const code = document.createElement("span");
+      code.className = "tile-band-code";
+      code.textContent = bandCode(page.accuracy_band);
+      bottom.appendChild(acc);
+      bottom.appendChild(code);
+
+      tile.appendChild(top);
+      tile.appendChild(bottom);
+
+      // Desktop hover previews page without overwriting tap-selection permanently
+      tile.addEventListener("mouseenter", () => {
+        if (window.matchMedia("(hover: hover)").matches) {
+          renderPagePreview(page);
+        }
+      });
+
+      // Tablet-friendly: first tap selects & previews; second tap on same tile zooms in
+      tile.addEventListener("click", () => {
+        if (selectedTilePage === page.page_number) {
+          openPageZoom(page.page_number);
+          return;
+        }
+        selectedTilePage = page.page_number;
+        mapTilesEl.querySelectorAll(".folio-tile").forEach((el) => {
+          el.setAttribute(
+            "data-selected",
+            el.getAttribute("data-page") === String(page.page_number) ? "true" : "false"
+          );
+        });
+        renderPagePreview(page);
+      });
+
+      mapTilesEl.appendChild(tile);
+    }
+
+    if (zoomedTilePage !== null) {
+      openPageZoom(zoomedTilePage);
+    } else {
+      closePageZoom();
+      const activePreview =
+        data.pages.find((p) => p.page_number === selectedTilePage) || data.pages[0] || null;
+      if (activePreview) {
+        selectedTilePage = activePreview.page_number;
+        const firstTile = mapTilesEl.querySelector(
+          `[data-page="${activePreview.page_number}"]`
+        );
+        if (firstTile) firstTile.setAttribute("data-selected", "true");
+      }
+      renderPagePreview(activePreview);
+    }
+
+    showMapState("content");
+  }
+
+  async function loadLivingBookMap(preferredDocId = null) {
+    showMapState("loading");
+    try {
+      await fetchDocuments();
+      if (documentsCache.length === 0) {
+        currentMapData = null;
+        mapDocId = null;
+        showMapState("empty");
+        return;
+      }
+
+      if (preferredDocId !== null) {
+        mapDocId = preferredDocId;
+      } else if (
+        mapDocId === null ||
+        !documentsCache.some((d) => d.id === mapDocId)
+      ) {
+        mapDocId = documentsCache[0].id;
+      }
+
+      const res = await fetch(`/api/documents/${mapDocId}/map`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        mapErrorTextEl.textContent = err.detail || "Could not load book map data.";
+        showMapState("error");
+        return;
+      }
+      const data = await res.json();
+      renderLivingBookMap(data);
+    } catch (_err) {
+      mapErrorTextEl.textContent = "Network error while loading your Living Book Map.";
+      showMapState("error");
+    }
+  }
+
   function switchTab(tab) {
     activeTab = tab;
+    tabMapBtn.classList.toggle("active", tab === "map");
     tabExtractBtn.classList.toggle("active", tab === "extract");
     tabReviewBtn.classList.toggle("active", tab === "review");
     tabTestBtn.classList.toggle("active", tab === "test");
+    viewMapEl.classList.toggle("hidden", tab !== "map");
     viewExtractEl.classList.toggle("hidden", tab !== "extract");
     viewReviewEl.classList.toggle("hidden", tab !== "review");
     viewTestEl.classList.toggle("hidden", tab !== "test");
 
-    if (tab === "review") {
+    if (tab === "map") {
+      loadLivingBookMap(mapDocId);
+    } else if (tab === "review") {
       fetchReviewQuestions();
     } else if (tab === "test") {
       clearElementBanner(testBannerEl);
@@ -1226,9 +1702,97 @@
 
   generateBtn.addEventListener("click", () => runGeneration(null));
 
+  themeToggleBtn.addEventListener("click", toggleTheme);
+  tabMapBtn.addEventListener("click", () => switchTab("map"));
   tabExtractBtn.addEventListener("click", () => switchTab("extract"));
   tabReviewBtn.addEventListener("click", () => switchTab("review"));
   tabTestBtn.addEventListener("click", () => switchTab("test"));
+  function openEnvModal() {
+    envModalEl.classList.remove("hidden");
+    llmStatusPillEl.setAttribute("aria-expanded", "true");
+    envModalCloseBtn.focus();
+  }
+
+  function closeEnvModal() {
+    envModalEl.classList.add("hidden");
+    llmStatusPillEl.setAttribute("aria-expanded", "false");
+  }
+
+  async function uploadPdfFromEmptyState(file) {
+    clearElementBanner(mapUploadBannerEl);
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      showElementBanner(mapUploadBannerEl, "Please choose a .pdf file.", "error");
+      return;
+    }
+
+    mapUploadCtaBtn.disabled = true;
+    const span = mapUploadCtaBtn.querySelector("span");
+    if (span) span.textContent = "Extracting…";
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/documents", {
+        method: "POST",
+        body: formData,
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        showElementBanner(mapUploadBannerEl, payload.detail || "Upload failed.", "error");
+        return;
+      }
+
+      mapPdfInputEl.value = "";
+      currentDoc = payload;
+      mapDocId = payload.id;
+      selectedTilePage = null;
+      zoomedTilePage = null;
+      await loadLivingBookMap(payload.id);
+    } catch (_err) {
+      showElementBanner(mapUploadBannerEl, "Network error while uploading PDF.", "error");
+    } finally {
+      mapUploadCtaBtn.disabled = false;
+      if (span) span.textContent = "Upload PDF";
+    }
+  }
+
+  mapRetryBtn.addEventListener("click", () => loadLivingBookMap(mapDocId));
+  mapUploadCtaBtn.addEventListener("click", () => mapPdfInputEl.click());
+  mapPdfInputEl.addEventListener("change", () => {
+    const file = mapPdfInputEl.files[0];
+    if (file) uploadPdfFromEmptyState(file);
+  });
+  mapDropzoneEl.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    mapDropzoneEl.classList.add("drag-over");
+  });
+  mapDropzoneEl.addEventListener("dragleave", () => {
+    mapDropzoneEl.classList.remove("drag-over");
+  });
+  mapDropzoneEl.addEventListener("drop", (event) => {
+    event.preventDefault();
+    mapDropzoneEl.classList.remove("drag-over");
+    const file = event.dataTransfer.files[0];
+    if (file) uploadPdfFromEmptyState(file);
+  });
+  llmStatusPillEl.addEventListener("click", openEnvModal);
+  envModalCloseBtn.addEventListener("click", closeEnvModal);
+  envModalEl.addEventListener("click", (event) => {
+    if (event.target === envModalEl) closeEnvModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !envModalEl.classList.contains("hidden")) {
+      closeEnvModal();
+    }
+  });
+  mapDocSelectEl.addEventListener("change", () => {
+    mapDocId = Number(mapDocSelectEl.value);
+    selectedTilePage = null;
+    zoomedTilePage = null;
+    loadLivingBookMap(mapDocId);
+  });
+  zoomBackBtn.addEventListener("click", closePageZoom);
 
   reviewDocFilterEl.addEventListener("change", () => {
     reviewDocFilter = reviewDocFilterEl.value;
@@ -1292,11 +1856,8 @@
     showBanner("Document deleted.", "success");
   });
 
+  applyThemeUI();
   fetchConfigStatus();
   refreshPendingBadge();
-  fetchDocuments().then(() => {
-    if (documentsCache.length > 0 && !currentDoc) {
-      loadDocument(documentsCache[0].id);
-    }
-  });
+  loadLivingBookMap();
 })();

@@ -14,6 +14,7 @@ from app.config import ConfigError, get_config_status, load_llm_config
 from app.db import (
     delete_document,
     get_document,
+    get_document_map,
     get_progress_summary,
     get_question,
     grade_and_record_test,
@@ -87,6 +88,14 @@ def api_get_document(doc_id: int) -> dict[str, object]:
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found.")
     return doc
+
+
+@app.get("/api/documents/{doc_id}/map")
+def api_get_document_map(doc_id: int) -> dict[str, object]:
+    book_map = get_document_map(doc_id)
+    if book_map is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return book_map
 
 
 @app.post("/api/documents/{doc_id}/generate")

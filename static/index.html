@@ -3,36 +3,312 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MedicoPrep Lite</title>
+  <title>MedicoPrep Lite — Study Atlas</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("medicoprep-theme");
+        var theme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (_e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header class="app-header">
+  <header class="atlas-header">
     <div class="header-inner">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">MP</span>
-        <div>
-          <h1>MedicoPrep Lite</h1>
-          <p class="subtitle">PDF extraction · Quote-verified questions · Review before testing</p>
+        <span class="brand-monogram" aria-hidden="true">M</span>
+        <div class="brand-text">
+          <h1>MedicoPrep</h1>
+          <p class="brand-sub">Study Atlas</p>
         </div>
       </div>
-      <div class="header-pills">
-        <span id="llm-status-pill" class="pill pill-muted">Checking .env…</span>
-        <span class="pill">Local · Single User</span>
+
+      <div class="header-controls">
+        <button id="llm-status-pill" type="button" class="meta-pill meta-pill-btn" aria-haspopup="dialog" aria-expanded="false" title="View .env setup steps">Checking .env</button>
+        <button id="theme-toggle" type="button" class="icon-btn" aria-label="Toggle dark mode" title="Toggle light/dark mode">
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <svg id="theme-icon-sun" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <span id="theme-label" class="theme-label">Dark</span>
+        </button>
       </div>
     </div>
+
     <nav class="tab-nav" aria-label="Workspace views">
       <div class="tab-nav-inner">
-        <button id="tab-extract" type="button" class="tab-btn active">Extract &amp; Generate</button>
+        <button id="tab-map" type="button" class="tab-btn active">Atlas Map</button>
+        <button id="tab-extract" type="button" class="tab-btn">Sources</button>
         <button id="tab-review" type="button" class="tab-btn">
-          Review Queue <span id="review-badge" class="tab-count hidden">0</span>
+          Review <span id="review-badge" class="tab-count hidden">0</span>
         </button>
-        <button id="tab-test" type="button" class="tab-btn">Test (Approved Only)</button>
+        <button id="tab-test" type="button" class="tab-btn">Test</button>
       </div>
     </nav>
   </header>
 
-  <main id="view-extract" class="container">
+  <!-- SCREEN 1: LIVING BOOK MAP (HOME) -->
+  <main id="view-map" class="atlas-container">
+    <div id="map-loading" class="atlas-state" aria-live="polite">
+      <div class="skeleton-bar skeleton-title"></div>
+      <div class="skeleton-bar skeleton-sub"></div>
+      <div class="skeleton-grid" aria-hidden="true">
+        <div class="skeleton-tile"></div>
+        <div class="skeleton-tile"></div>
+        <div class="skeleton-tile"></div>
+        <div class="skeleton-tile"></div>
+        <div class="skeleton-tile"></div>
+        <div class="skeleton-tile"></div>
+      </div>
+    </div>
+
+    <div id="map-error" class="atlas-state atlas-error hidden" role="alert">
+      <h2>Could not load the book map</h2>
+      <p id="map-error-text">The local database could not be reached.</p>
+      <button id="map-retry-btn" type="button" class="btn btn-primary">Retry</button>
+    </div>
+
+    <div id="map-empty" class="atlas-state atlas-empty hidden">
+      <div id="map-dropzone" class="empty-dropzone" tabindex="0" role="region" aria-label="Upload PDF drop zone">
+        <input id="map-pdf-input" type="file" accept=".pdf,application/pdf" hidden />
+        <p class="eyebrow">Living Book Map</p>
+        <h2>Upload a PDF to build your atlas</h2>
+        <p class="empty-lead">
+          Drop a text-based PDF here (up to 20 pages), or choose a file. Every page becomes a tile tracking coverage, accuracy, and due revisions.
+        </p>
+        <button id="map-upload-cta" type="button" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+          <span>Upload PDF</span>
+        </button>
+        <p class="drop-caption">PDF only · max 20 pages · stays locally in SQLite</p>
+        <div id="map-upload-banner" class="banner hidden" role="alert"></div>
+      </div>
+
+      <div class="example-atlas" aria-label="Example preview of the Living Book Map">
+        <div class="example-header">
+          <span class="example-badge">Example preview — not your data</span>
+        </div>
+        <div class="example-grid" aria-hidden="true">
+          <div class="folio-tile band-untested example-tile">
+            <div class="tile-fill" style="height: 0%"></div>
+            <div class="tile-top"><span class="tile-page-num">1</span></div>
+            <div class="tile-bottom"><span class="tile-acc">—</span><span class="tile-band-code">Untested</span></div>
+          </div>
+          <div class="folio-tile band-low example-tile">
+            <div class="tile-fill" style="height: 45%"></div>
+            <div class="tile-top"><span class="tile-page-num">2</span><span class="tile-due-dot"></span></div>
+            <div class="tile-bottom"><span class="tile-acc">0%</span><span class="tile-band-code">Low</span></div>
+          </div>
+          <div class="folio-tile band-mid example-tile">
+            <div class="tile-fill" style="height: 68%"></div>
+            <div class="tile-top"><span class="tile-page-num">3</span></div>
+            <div class="tile-bottom"><span class="tile-acc">67%</span><span class="tile-band-code">Mid</span></div>
+          </div>
+          <div class="folio-tile band-high example-tile">
+            <div class="tile-fill" style="height: 100%"></div>
+            <div class="tile-top"><span class="tile-page-num">4</span></div>
+            <div class="tile-bottom"><span class="tile-acc">92%</span><span class="tile-band-code">High</span></div>
+          </div>
+          <div class="folio-tile band-untested example-tile">
+            <div class="tile-fill" style="height: 0%"></div>
+            <div class="tile-top">
+              <span class="tile-page-num">5</span>
+              <span class="tile-flag">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 2L14 13H2L8 2z" /><path d="M8 6.5v3M8 11.3v.1" /></svg>
+              </span>
+            </div>
+            <div class="tile-bottom"><span class="tile-acc">—</span><span class="tile-band-code">Untested</span></div>
+          </div>
+          <div class="folio-tile band-high example-tile">
+            <div class="tile-fill" style="height: 55%"></div>
+            <div class="tile-top"><span class="tile-page-num">6</span><span class="tile-due-dot"></span></div>
+            <div class="tile-bottom"><span class="tile-acc">85%</span><span class="tile-band-code">High</span></div>
+          </div>
+          <div class="folio-tile band-untested example-tile">
+            <div class="tile-fill" style="height: 0%"></div>
+            <div class="tile-top"><span class="tile-page-num">7</span></div>
+            <div class="tile-bottom"><span class="tile-acc">—</span><span class="tile-band-code">Untested</span></div>
+          </div>
+          <div class="folio-tile band-mid example-tile">
+            <div class="tile-fill" style="height: 82%"></div>
+            <div class="tile-top"><span class="tile-page-num">8</span></div>
+            <div class="tile-bottom"><span class="tile-acc">71%</span><span class="tile-band-code">Mid</span></div>
+          </div>
+        </div>
+        <div class="map-legend example-legend">
+          <span class="legend-item"><span class="legend-swatch swatch-untested" aria-hidden="true"></span><span>Not tested (empty outline)</span></span>
+          <span class="legend-item"><span class="legend-swatch swatch-low" aria-hidden="true"></span><span>Low &lt;50% (stripes)</span></span>
+          <span class="legend-item"><span class="legend-swatch swatch-mid" aria-hidden="true"></span><span>Mid 50–79% (dots)</span></span>
+          <span class="legend-item"><span class="legend-swatch swatch-high" aria-hidden="true"></span><span>High ≥80% (solid)</span></span>
+          <span class="legend-item"><span class="legend-swatch swatch-fill" aria-hidden="true"></span><span>Fill height = coverage</span></span>
+          <span class="legend-item"><span class="legend-dot" aria-hidden="true"></span><span>Revision due</span></span>
+          <span class="legend-item">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2L14 13H2L8 2z" /><path d="M8 6.5v3M8 11.3v.1" /></svg>
+            <span>Manual check</span>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <section id="map-content" class="hidden" aria-label="Living Book Map">
+      <div class="atlas-hero">
+        <div class="atlas-hero-main">
+          <div class="atlas-doc-row">
+            <label for="map-doc-select" class="sr-only">Select PDF</label>
+            <select id="map-doc-select" class="folio-select" aria-label="Select PDF"></select>
+            <span id="map-doc-meta" class="atlas-meta"></span>
+          </div>
+          <h2 id="map-book-title" class="atlas-title">Living Book Map</h2>
+          <div class="atlas-metrics" aria-label="Book summary">
+            <div class="metric-item">
+              <span class="metric-label">Coverage</span>
+              <span id="map-stat-coverage" class="metric-value">0 / 0</span>
+              <span id="map-stat-coverage-pct" class="metric-sub">0% of units assessed</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Accuracy</span>
+              <span id="map-stat-accuracy" class="metric-value">—</span>
+              <span id="map-stat-accuracy-sub" class="metric-sub">Not tested yet</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Revisions due</span>
+              <span id="map-stat-due" class="metric-value">0</span>
+              <span class="metric-sub">Scheduled today</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="atlas-continue-wrap">
+          <button id="map-continue-btn" type="button" class="btn btn-primary btn-continue">
+            <span>Continue</span>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 5l7 7-7 7" />
+            </svg>
+          </button>
+          <p id="map-continue-detail" class="continue-detail"></p>
+        </div>
+      </div>
+
+      <!-- Legend: never rely on color alone -->
+      <div class="map-legend" role="note" aria-label="Map legend">
+        <span class="legend-item">
+          <span class="legend-swatch swatch-untested" aria-hidden="true"></span>
+          <span>Not tested (empty outline)</span>
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch swatch-low" aria-hidden="true"></span>
+          <span>Low &lt;50% (stripes)</span>
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch swatch-mid" aria-hidden="true"></span>
+          <span>Mid 50–79% (dots)</span>
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch swatch-high" aria-hidden="true"></span>
+          <span>High ≥80% (solid)</span>
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch swatch-fill" aria-hidden="true"></span>
+          <span>Fill height = coverage</span>
+        </span>
+        <span class="legend-item">
+          <span class="legend-dot" aria-hidden="true"></span>
+          <span>Revision due</span>
+        </span>
+        <span class="legend-item">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M8 2L14 13H2L8 2z" />
+            <path d="M8 6.5v3M8 11.3v.1" />
+          </svg>
+          <span>Manual check</span>
+        </span>
+      </div>
+
+      <!-- Map workspace: folio tiles + preview inspector -->
+      <div id="map-grid-workspace" class="map-workspace">
+        <div class="map-tiles-panel">
+          <p class="panel-hint">Hover to preview on desktop. Tap once to preview, tap again or press Open to inspect units.</p>
+          <div id="map-tiles" class="folio-grid" role="list" aria-label="PDF pages"></div>
+        </div>
+
+        <aside id="map-preview" class="preview-panel" aria-live="polite">
+          <div id="preview-empty" class="preview-empty">
+            <p class="eyebrow">Page Inspector</p>
+            <p class="preview-placeholder">Select any page tile to preview its text, coverage, accuracy, and due revisions.</p>
+          </div>
+
+          <div id="preview-content" class="hidden">
+            <div class="preview-head">
+              <div>
+                <p class="eyebrow" id="preview-page-kicker">Page 1</p>
+                <h3 id="preview-title" class="preview-title">Folio overview</h3>
+              </div>
+              <span id="preview-band-tag" class="band-tag band-untested">Untested</span>
+            </div>
+
+            <div class="preview-stats">
+              <div>
+                <span class="preview-stat-label">Coverage</span>
+                <span id="preview-coverage" class="preview-stat-val">0 / 0</span>
+              </div>
+              <div>
+                <span class="preview-stat-label">Accuracy</span>
+                <span id="preview-accuracy" class="preview-stat-val">—</span>
+              </div>
+              <div>
+                <span class="preview-stat-label">Due</span>
+                <span id="preview-due" class="preview-stat-val">0</span>
+              </div>
+              <div>
+                <span class="preview-stat-label">Questions</span>
+                <span id="preview-qcount" class="preview-stat-val">0</span>
+              </div>
+            </div>
+
+            <div id="preview-flag" class="preview-flag hidden"></div>
+            <p id="preview-excerpt" class="preview-excerpt"></p>
+
+            <div class="preview-actions">
+              <button id="preview-open-btn" type="button" class="btn btn-primary">Open page</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Zoomed-in Page Knowledge Units View -->
+      <section id="map-zoom" class="zoom-panel hidden" aria-label="Page knowledge units">
+        <div class="zoom-header">
+          <button id="zoom-back-btn" type="button" class="btn btn-secondary">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 12H5M12 19l-7-7 7-7" />
+            </svg>
+            Back to Map
+          </button>
+          <div class="zoom-title-wrap">
+            <p id="zoom-kicker" class="eyebrow">Page 1</p>
+            <h3 id="zoom-title" class="zoom-title">Knowledge Units</h3>
+          </div>
+          <div class="zoom-summary" id="zoom-summary"></div>
+        </div>
+
+        <div id="zoom-flag-note" class="banner error hidden"></div>
+        <div id="zoom-units-list" class="units-list"></div>
+      </section>
+    </section>
+  </main>
+
+  <!-- EXISTING SOURCES / EXTRACT & GENERATE VIEW (preserved intact) -->
+  <main id="view-extract" class="atlas-container hidden">
     <section class="upload-section card" aria-label="Upload PDF">
       <form id="upload-form">
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop a PDF file">
@@ -100,19 +376,19 @@
               </div>
               <div class="stat">
                 <span class="stat-label">Clean text</span>
-                <span id="stat-ok" class="stat-value stat-ok">0</span>
+                <span id="stat-ok" class="stat-value">0</span>
               </div>
               <div class="stat">
                 <span class="stat-label">Needs manual check</span>
-                <span id="stat-flagged" class="stat-value stat-warn">0</span>
+                <span id="stat-flagged" class="stat-value">0</span>
               </div>
               <div class="stat">
                 <span class="stat-label">Questions</span>
-                <span id="stat-questions" class="stat-value stat-primary">0</span>
+                <span id="stat-questions" class="stat-value">0</span>
               </div>
               <div class="stat">
                 <span class="stat-label">Rejected quotes</span>
-                <span id="stat-rejected" class="stat-value stat-warn">0</span>
+                <span id="stat-rejected" class="stat-value">0</span>
               </div>
 
               <div class="filter-group" role="group" aria-label="Filter pages">
@@ -128,7 +404,8 @@
     </div>
   </main>
 
-  <main id="view-review" class="container hidden">
+  <!-- EXISTING REVIEW VIEW (preserved intact) -->
+  <main id="view-review" class="atlas-container hidden">
     <section class="card review-toolbar">
       <div class="review-toolbar-top">
         <div>
@@ -136,9 +413,9 @@
           <p class="subtitle">Approve, edit, or reject each question against its source quote beside it. Only approved questions can appear in tests.</p>
         </div>
         <div class="review-stats">
-          <span class="pill pill-warn">Pending: <strong id="review-count-pending">0</strong></span>
-          <span class="pill pill-ok">Approved: <strong id="review-count-approved">0</strong></span>
-          <span class="pill pill-danger">Rejected: <strong id="review-count-rejected">0</strong></span>
+          <span class="meta-pill">Pending: <strong id="review-count-pending">0</strong></span>
+          <span class="meta-pill">Approved: <strong id="review-count-approved">0</strong></span>
+          <span class="meta-pill">Rejected: <strong id="review-count-rejected">0</strong></span>
         </div>
       </div>
 
@@ -164,7 +441,8 @@
     <section id="review-list" class="review-list" aria-label="Questions to review"></section>
   </main>
 
-  <main id="view-test" class="container hidden">
+  <!-- EXISTING TEST VIEW (preserved intact) -->
+  <main id="view-test" class="atlas-container hidden">
     <section class="card review-toolbar">
       <div class="review-toolbar-top">
         <div>
@@ -197,7 +475,7 @@
         </div>
         <div class="progress-box">
           <span class="stat-label">Due for revision now</span>
-          <span id="prog-due" class="progress-value stat-warn">0</span>
+          <span id="prog-due" class="progress-value">0</span>
         </div>
       </div>
 
@@ -207,6 +485,33 @@
     <section id="test-area" class="pages-list" aria-label="Test questions"></section>
     <section id="test-history" class="card history-card hidden" aria-label="Recent test attempts"></section>
   </main>
+
+  <!-- .env Setup Help Dialog (never asks for API key in the browser) -->
+  <div id="env-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="env-modal-title">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">Local configuration</p>
+          <h2 id="env-modal-title">Configure <code>.env</code> for question generation</h2>
+        </div>
+        <button id="env-modal-close" type="button" class="btn btn-secondary btn-small" aria-label="Close setup steps">Close</button>
+      </div>
+      <p id="env-modal-status" class="env-modal-note">
+        PDF upload, reading, map tracking, and tests work without a key. Add your key only in your local <code>.env</code> file to generate questions — never paste keys into the browser.
+      </p>
+      <ol class="setup-steps">
+        <li>Copy the template file in <code>m:\WORKS\kkmed</code>:
+          <pre class="code-block">Copy-Item .env.example .env</pre>
+        </li>
+        <li>Open <code>.env</code> in your editor and set both values:
+          <pre class="code-block">LLM_API_KEY=your_api_key_here
+LLM_MODEL=gemini-2.5-flash</pre>
+        </li>
+        <li>Restart the local MedicoPrep server so it reads the updated <code>.env</code>.</li>
+      </ol>
+      <p class="env-modal-foot"><code>.env</code> is listed in <code>.gitignore</code> so it will never be committed to Git.</p>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>
