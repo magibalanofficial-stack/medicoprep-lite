@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MedicoPrep Lite</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">MP</span>
+        <div>
+          <h1>MedicoPrep Lite</h1>
+          <p class="subtitle">PDF extraction · Quote-verified questions · Review before testing</p>
+        </div>
+      </div>
+      <div class="header-pills">
+        <span id="llm-status-pill" class="pill pill-muted">Checking .env…</span>
+        <span class="pill">Local · Single User</span>
+      </div>
+    </div>
+    <nav class="tab-nav" aria-label="Workspace views">
+      <div class="tab-nav-inner">
+        <button id="tab-extract" type="button" class="tab-btn active">Extract &amp; Generate</button>
+        <button id="tab-review" type="button" class="tab-btn">
+          Review Queue <span id="review-badge" class="tab-count hidden">0</span>
+        </button>
+        <button id="tab-test" type="button" class="tab-btn">Test (Approved Only)</button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="view-extract" class="container">
+    <section class="upload-section card" aria-label="Upload PDF">
+      <form id="upload-form">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop a PDF file">
+          <input id="pdf-input" type="file" accept=".pdf,application/pdf" hidden />
+          <div class="dropzone-icon" aria-hidden="true">PDF</div>
+          <p class="dropzone-title">Drop a text-based PDF here, or <span class="link-text">browse</span></p>
+          <p class="dropzone-hint">Maximum 20 pages · Under 25 MB · Stored locally in SQLite</p>
+        </div>
+
+        <div class="upload-actions">
+          <span id="selected-file" class="selected-file">No file selected</span>
+          <button id="upload-btn" type="submit" class="btn btn-primary" disabled>
+            Extract Text
+          </button>
+        </div>
+      </form>
+
+      <div id="status-banner" class="banner hidden" role="alert"></div>
+    </section>
+
+    <div class="workspace-grid">
+      <aside class="card sidebar" aria-label="Uploaded PDFs">
+        <div class="sidebar-header">
+          <h2>Saved PDFs</h2>
+          <span id="doc-count" class="count-chip">0</span>
+        </div>
+        <ul id="doc-list" class="doc-list">
+          <li class="empty-muted">No PDFs uploaded yet.</li>
+        </ul>
+      </aside>
+
+      <section class="results-area" aria-label="Extracted pages">
+        <div id="empty-state" class="card empty-state">
+          <h2>Upload a PDF to inspect its text</h2>
+          <p>
+            Each page will be extracted and shown with its page number. Pages with little or no
+            extractable text, or pages containing images, are flagged as
+            <strong>needs manual check</strong>.
+          </p>
+        </div>
+
+        <div id="document-view" class="hidden">
+          <div class="card doc-summary">
+            <div class="doc-summary-top">
+              <div>
+                <h2 id="doc-title" class="doc-title"></h2>
+                <p id="doc-meta" class="doc-meta"></p>
+              </div>
+              <div class="doc-actions">
+                <button id="generate-btn" type="button" class="btn btn-primary">
+                  Generate Questions
+                </button>
+                <button id="delete-btn" type="button" class="btn btn-danger-outline">
+                  Delete
+                </button>
+              </div>
+            </div>
+
+            <div id="gen-banner" class="banner hidden" role="status"></div>
+
+            <div class="doc-summary-stats">
+              <div class="stat">
+                <span class="stat-label">Total pages</span>
+                <span id="stat-total" class="stat-value">0</span>
+              </div>
+              <div class="stat">
+                <span class="stat-label">Clean text</span>
+                <span id="stat-ok" class="stat-value stat-ok">0</span>
+              </div>
+              <div class="stat">
+                <span class="stat-label">Needs manual check</span>
+                <span id="stat-flagged" class="stat-value stat-warn">0</span>
+              </div>
+              <div class="stat">
+                <span class="stat-label">Questions</span>
+                <span id="stat-questions" class="stat-value stat-primary">0</span>
+              </div>
+              <div class="stat">
+                <span class="stat-label">Rejected quotes</span>
+                <span id="stat-rejected" class="stat-value stat-warn">0</span>
+              </div>
+
+              <div class="filter-group" role="group" aria-label="Filter pages">
+                <button id="filter-all" type="button" class="filter-btn active">All pages</button>
+                <button id="filter-flagged" type="button" class="filter-btn">Flagged only</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="pages-list" class="pages-list"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <main id="view-review" class="container hidden">
+    <section class="card review-toolbar">
+      <div class="review-toolbar-top">
+        <div>
+          <h2>Review Questions</h2>
+          <p class="subtitle">Approve, edit, or reject each question against its source quote beside it. Only approved questions can appear in tests.</p>
+        </div>
+        <div class="review-stats">
+          <span class="pill pill-warn">Pending: <strong id="review-count-pending">0</strong></span>
+          <span class="pill pill-ok">Approved: <strong id="review-count-approved">0</strong></span>
+          <span class="pill pill-danger">Rejected: <strong id="review-count-rejected">0</strong></span>
+        </div>
+      </div>
+
+      <div class="review-filters">
+        <label class="filter-label">
+          PDF:
+          <select id="review-doc-filter" class="select-input">
+            <option value="">All PDFs</option>
+          </select>
+        </label>
+
+        <div class="filter-group" role="group" aria-label="Filter by review status">
+          <button id="rfilter-all" type="button" class="filter-btn active">All</button>
+          <button id="rfilter-pending" type="button" class="filter-btn">Pending</button>
+          <button id="rfilter-approved" type="button" class="filter-btn">Approved</button>
+          <button id="rfilter-rejected" type="button" class="filter-btn">Rejected</button>
+        </div>
+      </div>
+
+      <div id="review-banner" class="banner hidden" role="status"></div>
+    </section>
+
+    <section id="review-list" class="review-list" aria-label="Questions to review"></section>
+  </main>
+
+  <main id="view-test" class="container hidden">
+    <section class="card review-toolbar">
+      <div class="review-toolbar-top">
+        <div>
+          <h2>Practice Test (Approved Questions Only)</h2>
+          <p class="subtitle">Automatically graded. Wrong answers return in 1 day; correct revisions move to 3, 7, 14, then 30 days.</p>
+        </div>
+        <div class="doc-actions">
+          <label class="filter-label">
+            PDF:
+            <select id="test-doc-filter" class="select-input">
+              <option value="">All PDFs</option>
+            </select>
+          </label>
+          <div class="filter-group" role="group" aria-label="Test mode">
+            <button id="tmode-all" type="button" class="filter-btn active">All approved</button>
+            <button id="tmode-due" type="button" class="filter-btn">Due for revision</button>
+          </div>
+          <button id="start-test-btn" type="button" class="btn btn-primary">Start Test</button>
+        </div>
+      </div>
+
+      <div class="progress-grid" aria-label="Coverage and accuracy">
+        <div class="progress-box">
+          <span class="stat-label">Coverage (units assessed / all units)</span>
+          <span id="prog-coverage" class="progress-value">0 / 0 (0%)</span>
+        </div>
+        <div class="progress-box">
+          <span class="stat-label">Accuracy (correct / attempted)</span>
+          <span id="prog-accuracy" class="progress-value">0 / 0 (0%)</span>
+        </div>
+        <div class="progress-box">
+          <span class="stat-label">Due for revision now</span>
+          <span id="prog-due" class="progress-value stat-warn">0</span>
+        </div>
+      </div>
+
+      <div id="test-banner" class="banner hidden" role="status"></div>
+    </section>
+
+    <section id="test-area" class="pages-list" aria-label="Test questions"></section>
+    <section id="test-history" class="card history-card hidden" aria-label="Recent test attempts"></section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
