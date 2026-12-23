@@ -192,6 +192,7 @@ def call_llm_for_unit(
     payload = {
         "model": config.model,
         "temperature": 0.2,
+        "max_tokens": 2048,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -213,7 +214,12 @@ def call_llm_for_unit(
             with urllib.request.urlopen(req, timeout=60) as resp:
                 raw_resp = resp.read().decode("utf-8")
             data = json.loads(raw_resp)
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise QuestionGenerationError(
+                    "Model output was cut off before finishing JSON (finish_reason=length)."
+                )
+            content = choice["message"]["content"]
             return _extract_json_object(content)
         except urllib.error.HTTPError as exc:
             error_body = ""
@@ -249,12 +255,13 @@ def call_llm_for_unit(
 def test_llm_connection(config: LLMConfig) -> dict[str, object]:
     """Make one tiny API call to verify the configured key and model.
 
-    Never returns or exposes the API key.
+    Uses max_tokens=256 so models that think before answering are not cut off,
+    and treats any valid HTTP 200 JSON response as success. Never exposes the key.
     """
     payload = {
         "model": config.model,
         "temperature": 0,
-        "max_tokens": 8,
+        "max_tokens": 256,
         "messages": [
             {"role": "user", "content": "Reply with OK"},
         ],
@@ -273,14 +280,28 @@ def test_llm_connection(config: LLMConfig) -> dict[str, object]:
         return msg
 
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            status_code = resp.status
             raw_resp = resp.read().decode("utf-8")
-        data = json.loads(raw_resp)
-        reply = str(data["choices"][0]["message"]["content"]).strip()
+        if status_code != 200:
+            return {
+                "ok": False,
+                "model": config.model,
+                "message": f"Unexpected HTTP {status_code}.",
+            }
+        reply = ""
+        try:
+            data = json.loads(raw_resp)
+            choices = data.get("choices") or []
+            if choices:
+                reply = str((choices[0].get("message") or {}).get("content") or "").strip()
+        except Exception:
+            pass
+        detail = f"Response: {reply[:40]}" if reply else "Valid HTTP 200 received"
         return {
             "ok": True,
             "model": config.model,
-            "message": f"Connected to {config.model}. Response: {reply[:40] or 'OK'}",
+            "message": f"Connected to {config.model}. {detail}",
         }
     except urllib.error.HTTPError as exc:
         error_body = ""
