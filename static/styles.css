@@ -221,6 +221,16 @@ textarea {
   background: var(--surface-muted);
 }
 
+.demo-notice {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-top: 1px solid var(--warn-border);
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 7px 16px;
+}
+
 .meta-pill.ok {
   color: var(--ok-text);
   border-color: var(--ok-border);

@@ -28,6 +28,9 @@
 
       <div class="header-controls">
         <button id="llm-status-pill" type="button" class="meta-pill meta-pill-btn" aria-haspopup="dialog" aria-expanded="false" title="View .env setup steps">Checking .env</button>
+        <form id="logout-form" method="post" action="/logout" class="hidden">
+          <button type="submit" class="icon-btn" aria-label="Sign out">Sign out</button>
+        </form>
         <button id="theme-toggle" type="button" class="icon-btn" aria-label="Toggle dark mode" title="Toggle light/dark mode">
           <svg id="theme-icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
@@ -51,6 +54,9 @@
         <button id="tab-test" type="button" class="tab-btn">Test</button>
       </div>
     </nav>
+    <div id="demo-notice" class="demo-notice hidden" role="note">
+      Demo: uploads and progress may reset.
+    </div>
   </header>
 
   <!-- SCREEN 1: LIVING BOOK MAP (HOME) -->

@@ -14,6 +14,8 @@
   const docTitleEl = document.getElementById("doc-title");
   const docMetaEl = document.getElementById("doc-meta");
   const llmStatusPillEl = document.getElementById("llm-status-pill");
+  const demoNoticeEl = document.getElementById("demo-notice");
+  const logoutFormEl = document.getElementById("logout-form");
   const generateBtn = document.getElementById("generate-btn");
   const genBanner = document.getElementById("gen-banner");
   const deleteBtn = document.getElementById("delete-btn");
@@ -494,6 +496,12 @@
       const res = await fetch("/api/config/status");
       if (!res.ok) return;
       const data = await res.json();
+      if (demoNoticeEl) {
+        demoNoticeEl.classList.toggle("hidden", !data.demo_mode);
+      }
+      if (logoutFormEl) {
+        logoutFormEl.classList.toggle("hidden", !data.auth_enabled);
+      }
       if (data.configured) {
         llmStatusPillEl.textContent = `Model: ${data.model}`;
         llmStatusPillEl.className = "meta-pill meta-pill-btn ok";

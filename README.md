@@ -1,36 +1,67 @@
-# MedicoPrep Lite (Steps 1–2)
+# MedicoPrep Lite — Study Atlas
 
-Local single-user web app to upload a text-based PDF (max 20 pages), extract text page by page with PyMuPDF, flag pages with little/no text or embedded images as **needs manual check**, and generate quote-verified MCQs or fill-in-the-blank questions stored in SQLite.
+Local and Render-ready single-user medical study web app built with **Python, FastAPI, SQLite, PyMuPDF, and plain HTML/CSS/JS**.
 
-## Configure `.env`
-
-Copy `.env.example` to `.env` in `m:\WORKS\kkmed\` and fill in your API key and model name:
+## Local Development (Windows PowerShell)
 
 ```powershell
+cd m:\WORKS\kkmed
 Copy-Item .env.example .env
+# Add your LLM_API_KEY and LLM_MODEL (e.g. gemini-3.5-flash-lite) to .env
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8002
 ```
 
-```env
-LLM_API_KEY=your_api_key_here
-LLM_MODEL=gemini-2.5-flash
-```
+Open **http://127.0.0.1:8002**. Locally, login is disabled unless you set `APP_PASSWORD`.
 
-Optional overrides: `LLM_BASE_URL` (any OpenAI-compatible endpoint; auto-defaults to Gemini's OpenAI-compatible endpoint when `LLM_MODEL` starts with `gemini`), `LLM_DELAY_SECONDS`, `LLM_MAX_RETRIES`.
-
-## Run Commands (Windows PowerShell)
+### Fresh virtual environment
 
 ```powershell
-cd m:\WORKS\kkmed
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
-```
-
-Then open: `http://127.0.0.1:8000`
-
-### If setting up the virtual environment fresh
-
-```powershell
-cd m:\WORKS\kkmed
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
+
+## Deploy to Render (Free Web Service)
+
+1. Push this repo to GitHub/GitLab (confirm `.env` and `data/` are NOT committed — both are in `.gitignore`).
+2. Create a **New Web Service** on Render pointing at this repo (or use the included [`render.yaml`](render.yaml) Blueprint).
+3. Render settings:
+   - **Python version:** pinned via [`.python-version`](.python-version) (`3.12.8`)
+   - **Build command:** `pip install -r requirements.txt`
+   - **Start command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+   - **Health check path:** `/health`
+4. Set environment variables in the Render dashboard:
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `APP_ENV` | Yes | `production` | Enables production safety checks (refuses startup without `APP_PASSWORD`). |
+| `APP_PASSWORD` | Yes (prod) | — | Password gate protecting the entire site, static files, and all `/api/*` routes. |
+| `LLM_API_KEY` | Yes (for generation) | — | Gemini (or OpenAI-compatible) API key. Never exposed to the browser. |
+| `LLM_MODEL` | Yes (for generation) | `gemini-3.5-flash-lite` | Model name. |
+| `DEMO_MODE` | No | `true` in prod | Shows `"Demo: uploads and progress may reset."` banner. |
+| `MAX_UPLOAD_MB` | No | `10` in prod (`25` local) | Max PDF upload size in MB. |
+| `MAX_GENERATIONS_PER_HOUR` | No | `20` in prod (`100` local) | Sliding 1-hour rate limit for question generation requests. |
+| `SESSION_SECRET` | No | Ephemeral | Optional secret for signing session cookies across restarts. |
+
+### Ephemeral Storage & Optional Demo Seed
+
+Render's free web service resets disk storage on restart. On startup, if the SQLite database is empty and `sample/demo.pdf` exists, MedicoPrep automatically loads it along with optional pre-approved questions from `sample/demo_questions.json`.
+
+Format for `sample/demo_questions.json`:
+
+```json
+[
+  {
+    "page_number": 1,
+    "unit_index": 1,
+    "question_type": "mcq",
+    "question_text": "...",
+    "options": ["A", "B", "C", "D"],
+    "answer_text": "A",
+    "supporting_quote": "Exact verbatim quote from page 1"
+  }
+]
+```
+
+## Health Check
+
+- `GET /health` → `{"status": "ok"}` (unauthenticated, safe for Render health checks).

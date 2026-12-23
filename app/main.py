@@ -1,16 +1,40 @@
 from __future__ import annotations
 
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+import time
 from typing import AsyncIterator
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_MAX_AGE_SECONDS,
+    create_session_token,
+    get_demo_mode,
+    get_max_generations_per_hour,
+    get_max_upload_mb,
+    is_auth_enabled,
+    is_production,
+    is_public_path,
+    render_login_html,
+    validate_startup_security,
+    verify_password,
+    verify_session_token,
+)
 from app.config import ConfigError, get_config_status, load_llm_config
+from app.seed import seed_demo_if_empty
 from app.db import (
     delete_document,
     get_document,
@@ -66,17 +90,98 @@ class TestSubmitPayload(BaseModel):
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB safety limit
+
+# Sliding 1-hour window of generation requests (counts each /generate call).
+_generation_timestamps: deque[float] = deque()
+
+
+def _enforce_generation_limit() -> None:
+    limit = get_max_generations_per_hour()
+    now = time.time()
+    cutoff = now - 3600.0
+    while _generation_timestamps and _generation_timestamps[0] < cutoff:
+        _generation_timestamps.popleft()
+    if len(_generation_timestamps) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Generation limit reached ({limit} per hour). Please wait before generating again.",
+        )
+    _generation_timestamps.append(now)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    validate_startup_security()
     init_db()
+    seed_demo_if_empty()
     yield
 
 
 app = FastAPI(title="MedicoPrep Lite", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def password_gate_middleware(request: Request, call_next):
+    if not is_auth_enabled() or is_public_path(request.url.path):
+        return await call_next(request)
+
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if verify_session_token(token):
+        return await call_next(request)
+
+    path = request.url.path
+    if path.startswith("/api/"):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Authentication required."},
+        )
+    if path.startswith("/static/"):
+        return Response(status_code=401, content="Authentication required.")
+    return RedirectResponse(url="/login", status_code=302)
+
+
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/health")
+def root_health_check() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page() -> Response:
+    if not is_auth_enabled():
+        return RedirectResponse(url="/", status_code=302)
+    return HTMLResponse(render_login_html())
+
+
+@app.post("/login")
+def login_submit(password: str = Form(default="")) -> Response:
+    if not is_auth_enabled():
+        return RedirectResponse(url="/", status_code=302)
+    if not verify_password(password):
+        return HTMLResponse(
+            render_login_html("Incorrect password. Please try again."),
+            status_code=401,
+        )
+    token = create_session_token()
+    resp = RedirectResponse(url="/", status_code=302)
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_production(),
+    )
+    return resp
+
+
+@app.post("/logout")
+def logout_submit() -> Response:
+    resp = RedirectResponse(url="/login", status_code=302)
+    resp.delete_cookie(key=SESSION_COOKIE_NAME)
+    return resp
 
 
 @app.get("/")
@@ -91,7 +196,12 @@ def health_check() -> dict[str, str]:
 
 @app.get("/api/config/status")
 def api_config_status() -> dict[str, object]:
-    return get_config_status()
+    status = get_config_status()
+    status["demo_mode"] = get_demo_mode()
+    status["auth_enabled"] = is_auth_enabled()
+    status["max_upload_mb"] = get_max_upload_mb()
+    status["max_generations_per_hour"] = get_max_generations_per_hour()
+    return status
 
 
 @app.post("/api/config/test")
@@ -137,6 +247,8 @@ def api_generate_questions(
         config = load_llm_config()
     except ConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    _enforce_generation_limit()
 
     target_pages = doc["pages"]
     if page_number is not None:
@@ -216,11 +328,12 @@ async def api_upload_document(file: UploadFile = File(...)) -> dict[str, object]
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Please upload a .pdf file.")
 
+    max_mb = get_max_upload_mb()
     pdf_bytes = await file.read()
-    if len(pdf_bytes) > MAX_UPLOAD_BYTES:
+    if len(pdf_bytes) > max_mb * 1024 * 1024:
         raise HTTPException(
             status_code=400,
-            detail="File is too large. Please upload a PDF under 25 MB.",
+            detail=f"File is too large. Please upload a PDF under {max_mb} MB.",
         )
 
     try:
