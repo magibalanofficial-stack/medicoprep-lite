@@ -90,7 +90,7 @@
           </svg>
           <span>Upload PDF</span>
         </button>
-        <p class="drop-caption">PDF only · max 20 pages · stays locally in SQLite</p>
+        <p class="drop-caption">PDF only · max 20 pages · Stored on this device. Page text is sent to the Gemini API to create questions.</p>
         <div id="map-upload-banner" class="banner hidden" role="alert"></div>
       </div>
 
@@ -315,7 +315,7 @@
           <input id="pdf-input" type="file" accept=".pdf,application/pdf" hidden />
           <div class="dropzone-icon" aria-hidden="true">PDF</div>
           <p class="dropzone-title">Drop a text-based PDF here, or <span class="link-text">browse</span></p>
-          <p class="dropzone-hint">Maximum 20 pages · Under 25 MB · Stored locally in SQLite</p>
+          <p class="dropzone-hint">Maximum 20 pages · Under 25 MB · Stored on this device. Page text is sent to the Gemini API to create questions.</p>
         </div>
 
         <div class="upload-actions">
@@ -404,28 +404,43 @@
     </div>
   </main>
 
-  <!-- EXISTING REVIEW VIEW (preserved intact) -->
+  <!-- SCREEN 4: REVIEW DESK (one question at a time + real PDF highlight) -->
   <main id="view-review" class="atlas-container hidden">
-    <section class="card review-toolbar">
-      <div class="review-toolbar-top">
+    <section class="desk-toolbar" aria-label="Review progress and filters">
+      <div class="desk-toolbar-top">
         <div>
-          <h2>Review Questions</h2>
-          <p class="subtitle">Approve, edit, or reject each question against its source quote beside it. Only approved questions can appear in tests.</p>
+          <p class="eyebrow">Review Desk</p>
+          <div class="desk-title-row">
+            <h2 id="review-progress-title">0 of 0 reviewed</h2>
+            <span class="meta-pill">Pending: <strong id="review-count-pending">0</strong></span>
+            <span class="meta-pill ok">Approved: <strong id="review-count-approved">0</strong></span>
+            <span class="meta-pill">Rejected: <strong id="review-count-rejected">0</strong></span>
+          </div>
+          <div class="desk-progress-track" aria-hidden="true">
+            <div id="review-progress-bar" class="desk-progress-fill" style="width: 0%"></div>
+          </div>
         </div>
-        <div class="review-stats">
-          <span class="meta-pill">Pending: <strong id="review-count-pending">0</strong></span>
-          <span class="meta-pill">Approved: <strong id="review-count-approved">0</strong></span>
-          <span class="meta-pill">Rejected: <strong id="review-count-rejected">0</strong></span>
+        <div class="desk-toolbar-actions">
+          <button id="review-undo-btn" type="button" class="btn btn-secondary" disabled>Undo</button>
+          <button id="review-start-test-btn" type="button" class="btn btn-primary">Start test</button>
         </div>
       </div>
 
-      <div class="review-filters">
-        <label class="filter-label">
-          PDF:
-          <select id="review-doc-filter" class="select-input">
-            <option value="">All PDFs</option>
-          </select>
-        </label>
+      <div class="desk-filters">
+        <div class="desk-selects">
+          <label class="filter-label">
+            PDF
+            <select id="review-doc-filter" class="folio-select select-compact">
+              <option value="">All PDFs</option>
+            </select>
+          </label>
+          <label class="filter-label">
+            Page
+            <select id="review-page-filter" class="folio-select select-compact">
+              <option value="">All pages</option>
+            </select>
+          </label>
+        </div>
 
         <div class="filter-group" role="group" aria-label="Filter by review status">
           <button id="rfilter-all" type="button" class="filter-btn active">All</button>
@@ -435,10 +450,13 @@
         </div>
       </div>
 
+      <p class="desk-shortcuts-hint">
+        Shortcuts: <kbd>A</kbd> Approve · <kbd>E</kbd> Edit · <kbd>R</kbd> Reject · <kbd>Z</kbd> Undo · <kbd>←</kbd>/<kbd>→</kbd> Navigate · Swipe right/left on touch
+      </p>
       <div id="review-banner" class="banner hidden" role="status"></div>
     </section>
 
-    <section id="review-list" class="review-list" aria-label="Questions to review"></section>
+    <section id="review-desk-area" aria-label="Active question review"></section>
   </main>
 
   <!-- EXISTING TEST VIEW (preserved intact) -->
@@ -509,6 +527,10 @@ LLM_MODEL=gemini-2.5-flash</pre>
         </li>
         <li>Restart the local MedicoPrep server so it reads the updated <code>.env</code>.</li>
       </ol>
+      <div class="doc-actions" style="margin-top: 16px;">
+        <button id="env-test-btn" type="button" class="btn btn-primary">Test connection</button>
+      </div>
+      <div id="env-test-result" class="banner hidden" role="status"></div>
       <p class="env-modal-foot"><code>.env</code> is listed in <code>.gitignore</code> so it will never be committed to Git.</p>
     </div>
   </div>

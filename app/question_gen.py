@@ -246,6 +246,68 @@ def call_llm_for_unit(
     raise QuestionGenerationError(f"LLM request failed after retries: {last_error}")
 
 
+def test_llm_connection(config: LLMConfig) -> dict[str, object]:
+    """Make one tiny API call to verify the configured key and model.
+
+    Never returns or exposes the API key.
+    """
+    payload = {
+        "model": config.model,
+        "temperature": 0,
+        "max_tokens": 8,
+        "messages": [
+            {"role": "user", "content": "Reply with OK"},
+        ],
+    }
+    url = f"{config.base_url}/chat/completions"
+    body = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {config.api_key}",
+    }
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+
+    def _scrub(msg: str) -> str:
+        if config.api_key and config.api_key in msg:
+            return msg.replace(config.api_key, "[REDACTED]")
+        return msg
+
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw_resp = resp.read().decode("utf-8")
+        data = json.loads(raw_resp)
+        reply = str(data["choices"][0]["message"]["content"]).strip()
+        return {
+            "ok": True,
+            "model": config.model,
+            "message": f"Connected to {config.model}. Response: {reply[:40] or 'OK'}",
+        }
+    except urllib.error.HTTPError as exc:
+        error_body = ""
+        try:
+            error_body = exc.read().decode("utf-8", errors="replace")[:400]
+        except Exception:
+            pass
+        detail = _scrub(error_body or str(exc.reason))
+        return {
+            "ok": False,
+            "model": config.model,
+            "message": f"HTTP {exc.code}: {detail}",
+        }
+    except (urllib.error.URLError, TimeoutError) as exc:
+        return {
+            "ok": False,
+            "model": config.model,
+            "message": f"Network error: {_scrub(str(exc))}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": config.model,
+            "message": f"Unexpected response: {_scrub(str(exc))}",
+        }
+
+
 def generate_questions_for_page(
     page_number: int,
     page_text: str,

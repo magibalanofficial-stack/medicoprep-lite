@@ -54,6 +54,8 @@
   const envModalEl = document.getElementById("env-modal");
   const envModalCloseBtn = document.getElementById("env-modal-close");
   const envModalStatusEl = document.getElementById("env-modal-status");
+  const envTestBtn = document.getElementById("env-test-btn");
+  const envTestResultEl = document.getElementById("env-test-result");
   const mapContentEl = document.getElementById("map-content");
   const mapDocSelectEl = document.getElementById("map-doc-select");
   const mapDocMetaEl = document.getElementById("map-doc-meta");
@@ -88,6 +90,11 @@
   const zoomUnitsListEl = document.getElementById("zoom-units-list");
 
   const reviewDocFilterEl = document.getElementById("review-doc-filter");
+  const reviewPageFilterEl = document.getElementById("review-page-filter");
+  const reviewProgressTitleEl = document.getElementById("review-progress-title");
+  const reviewProgressBarEl = document.getElementById("review-progress-bar");
+  const reviewUndoBtn = document.getElementById("review-undo-btn");
+  const reviewStartTestBtn = document.getElementById("review-start-test-btn");
   const rFilterAllBtn = document.getElementById("rfilter-all");
   const rFilterPendingBtn = document.getElementById("rfilter-pending");
   const rFilterApprovedBtn = document.getElementById("rfilter-approved");
@@ -96,7 +103,7 @@
   const reviewCountApprovedEl = document.getElementById("review-count-approved");
   const reviewCountRejectedEl = document.getElementById("review-count-rejected");
   const reviewBannerEl = document.getElementById("review-banner");
-  const reviewListEl = document.getElementById("review-list");
+  const reviewDeskAreaEl = document.getElementById("review-desk-area");
 
   const testDocFilterEl = document.getElementById("test-doc-filter");
   const testModeAllBtn = document.getElementById("tmode-all");
@@ -121,8 +128,13 @@
   let zoomedTilePage = null;
   let reviewStatusFilter = "all";
   let reviewDocFilter = "";
+  let reviewPageFilter = "";
   let reviewQuestions = [];
+  let reviewAvailablePages = [];
+  let reviewIndex = 0;
+  let reviewUndoStack = [];
   let editingQuestionId = null;
+  let highlightCache = {};
   let testQuestions = [];
   let testDocFilter = "";
   let testMode = "all";
@@ -536,7 +548,24 @@
       }
 
       if (payload.errors && payload.errors.length > 0) {
-        showGenBanner(`${parts.join(" · ")}. Error: ${payload.errors.join(" | ")}`, "error");
+        genBanner.innerHTML = "";
+        genBanner.className = "banner error";
+        const msg = document.createElement("span");
+        const failed = payload.failed_page;
+        if (failed && failed.page_number) {
+          msg.textContent = `${parts.join(" · ")}. Failed on Page ${failed.page_number}: ${failed.reason}. Questions already saved were kept.`;
+          genBanner.appendChild(msg);
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "btn btn-secondary btn-small";
+          retryBtn.style.marginLeft = "12px";
+          retryBtn.textContent = `Retry Page ${failed.page_number}`;
+          retryBtn.addEventListener("click", () => runGeneration(failed.page_number));
+          genBanner.appendChild(retryBtn);
+        } else {
+          msg.textContent = `${parts.join(" · ")}. Error: ${payload.errors.join(" | ")}`;
+          genBanner.appendChild(msg);
+        }
       } else {
         showGenBanner(`${parts.join(" · ")}.`, "success");
       }
@@ -586,7 +615,7 @@
       for (const doc of documentsCache) {
         const opt = document.createElement("option");
         opt.value = String(doc.id);
-        opt.textContent = `${doc.filename} (${doc.approved_count || 0}/${doc.question_count || 0} approved)`;
+        opt.textContent = `${cleanBookTitle(doc.filename)} (${doc.approved_count || 0}/${doc.question_count || 0} approved)`;
         el.appendChild(opt);
       }
       el.value = documentsCache.some((d) => String(d.id) === current) ? current : "";
@@ -1057,10 +1086,35 @@
     }
   }
 
-  async function fetchReviewQuestions() {
+  function syncReviewPageFilter() {
+    reviewPageFilterEl.innerHTML = "";
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "All pages";
+    reviewPageFilterEl.appendChild(allOpt);
+    for (const pnum of reviewAvailablePages) {
+      const opt = document.createElement("option");
+      opt.value = String(pnum);
+      opt.textContent = `Page ${pnum}`;
+      reviewPageFilterEl.appendChild(opt);
+    }
+    reviewPageFilterEl.value = reviewAvailablePages.some((p) => String(p) === reviewPageFilter)
+      ? reviewPageFilter
+      : "";
+    reviewPageFilter = reviewPageFilterEl.value;
+  }
+
+  function updateUndoButton() {
+    reviewUndoBtn.disabled = reviewUndoStack.length === 0;
+    reviewUndoBtn.textContent =
+      reviewUndoStack.length > 0 ? `Undo (${reviewUndoStack.length})` : "Undo";
+  }
+
+  async function fetchReviewQuestions(keepQuestionId = null) {
     clearElementBanner(reviewBannerEl);
     const params = new URLSearchParams();
     if (reviewDocFilter) params.set("document_id", reviewDocFilter);
+    if (reviewPageFilter) params.set("page_number", reviewPageFilter);
     if (reviewStatusFilter !== "all") params.set("status", reviewStatusFilter);
 
     const res = await fetch(`/api/questions?${params.toString()}`);
@@ -1070,13 +1124,22 @@
     }
     const data = await res.json();
     reviewQuestions = data.questions || [];
+    reviewAvailablePages = data.pages || [];
+    syncReviewPageFilter();
+
     const counts = data.counts || { pending: 0, approved: 0, rejected: 0 };
+    const totalCount = data.total_count ?? (counts.pending + counts.approved + counts.rejected);
+    const reviewedCount = data.reviewed_count ?? (counts.approved + counts.rejected);
+
+    reviewProgressTitleEl.textContent = `${reviewedCount} of ${totalCount} reviewed`;
+    const pct = totalCount > 0 ? Math.round((reviewedCount / totalCount) * 100) : 0;
+    reviewProgressBarEl.style.width = `${pct}%`;
 
     reviewCountPendingEl.textContent = String(counts.pending);
     reviewCountApprovedEl.textContent = String(counts.approved);
     reviewCountRejectedEl.textContent = String(counts.rejected);
 
-    if (!reviewDocFilter) {
+    if (!reviewDocFilter && !reviewPageFilter) {
       reviewBadgeEl.textContent = String(counts.pending);
       reviewBadgeEl.classList.toggle("hidden", counts.pending === 0);
     }
@@ -1086,11 +1149,33 @@
     rFilterApprovedBtn.classList.toggle("active", reviewStatusFilter === "approved");
     rFilterRejectedBtn.classList.toggle("active", reviewStatusFilter === "rejected");
 
-    renderReviewList();
+    if (keepQuestionId !== null) {
+      const idx = reviewQuestions.findIndex((q) => q.id === keepQuestionId);
+      reviewIndex = idx >= 0 ? idx : Math.min(reviewIndex, Math.max(0, reviewQuestions.length - 1));
+    } else if (reviewIndex >= reviewQuestions.length) {
+      reviewIndex = Math.max(0, reviewQuestions.length - 1);
+    }
+
+    updateUndoButton();
+    renderReviewDesk();
   }
 
-  async function submitQuestionReview(questionId, body, successMessage) {
+  async function submitQuestionReview(questionId, body, successMessage, options = {}) {
     clearElementBanner(reviewBannerEl);
+    const existing = reviewQuestions.find((q) => q.id === questionId);
+    const snapshot = existing
+      ? {
+          id: existing.id,
+          page_number: existing.page_number,
+          review_status: existing.review_status,
+          question_text: existing.question_text,
+          options: [...(existing.options || [])],
+          answer_text: existing.answer_text,
+          supporting_quote: existing.supporting_quote,
+          reviewed_at: existing.reviewed_at || null,
+        }
+      : null;
+
     const res = await fetch(`/api/questions/${questionId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -1101,8 +1186,15 @@
       showElementBanner(reviewBannerEl, payload.detail || "Could not update question.", "error");
       return false;
     }
+
+    if (snapshot && !options.skipUndoPush) {
+      reviewUndoStack.push(snapshot);
+    }
+    if (body.supporting_quote !== undefined) {
+      delete highlightCache[questionId];
+    }
+
     editingQuestionId = null;
-    showElementBanner(reviewBannerEl, successMessage, "success");
     await fetchDocuments();
     if (currentDoc) {
       const docRes = await fetch(`/api/documents/${currentDoc.id}`);
@@ -1111,226 +1203,431 @@
         renderCurrentDocument();
       }
     }
-    await fetchReviewQuestions();
+
+    const advanceNext = Boolean(options.advanceNext) && reviewStatusFilter === "all";
+    if (advanceNext && reviewIndex < reviewQuestions.length - 1) {
+      reviewIndex += 1;
+    }
+    await fetchReviewQuestions(advanceNext ? null : questionId);
     await refreshPendingBadge();
+    showElementBanner(reviewBannerEl, successMessage, "success");
     return true;
   }
 
-  function renderReviewList() {
-    reviewListEl.innerHTML = "";
+  async function performUndo() {
+    if (reviewUndoStack.length === 0) return;
+    const prev = reviewUndoStack.pop();
+    updateUndoButton();
+
+    const ok = await submitQuestionReview(
+      prev.id,
+      {
+        review_status: prev.review_status,
+        question_text: prev.question_text,
+        options: prev.options,
+        answer_text: prev.answer_text,
+        supporting_quote: prev.supporting_quote,
+        reviewed_at: prev.reviewed_at,
+        is_undo: true,
+      },
+      `Undid last change to question on Page ${prev.page_number}.`,
+      { skipUndoPush: true }
+    );
+    if (!ok) {
+      reviewUndoStack.push(prev);
+      updateUndoButton();
+    }
+  }
+
+  async function loadPdfHighlightInto(container, q) {
+    container.innerHTML = "";
+    const loading = document.createElement("p");
+    loading.className = "preview-placeholder";
+    loading.style.padding = "20px";
+    loading.textContent = "Loading source page…";
+    container.appendChild(loading);
+
+    let data = highlightCache[q.id];
+    if (!data) {
+      try {
+        const res = await fetch(`/api/questions/${q.id}/highlight`);
+        if (!res.ok) throw new Error("Failed");
+        data = await res.json();
+        highlightCache[q.id] = data;
+      } catch (_err) {
+        container.innerHTML = "";
+        const err = document.createElement("p");
+        err.className = "preview-placeholder";
+        err.style.padding = "20px";
+        err.textContent = "Could not load source PDF page. The exact quote is shown beside the question.";
+        container.appendChild(err);
+        return;
+      }
+    }
+
+    container.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "desk-pdf-head";
+    const title = document.createElement("p");
+    title.className = "desk-pdf-title";
+    title.textContent = `Page ${q.page_number} · ${cleanBookTitle(q.filename || "")}`;
+    head.appendChild(title);
+    const matchBadge = document.createElement("span");
+    matchBadge.className = data.found ? "badge badge-ok" : "badge badge-warn";
+    matchBadge.textContent = data.found
+      ? "Quote highlighted"
+      : data.has_pdf
+      ? "Quote not located"
+      : "Text fallback";
+    head.appendChild(matchBadge);
+    container.appendChild(head);
+
+    if (data.has_pdf && !data.found) {
+      const note = document.createElement("div");
+      note.className = "desk-pdf-note";
+      note.textContent = "Quote location could not be matched automatically on this PDF page — showing the page without highlighting and keeping the exact quote beside the question.";
+      container.appendChild(note);
+    }
+
+    const stage = document.createElement("div");
+    stage.className = "desk-pdf-stage";
+
+    if (data.has_pdf && data.image_url) {
+      const frame = document.createElement("div");
+      frame.className = "pdf-page-frame";
+
+      const img = document.createElement("img");
+      img.className = "pdf-page-img";
+      img.src = data.image_url;
+      img.alt = `Rendered PDF page ${q.page_number}`;
+      frame.appendChild(img);
+
+      if (data.found && Array.isArray(data.rects)) {
+        for (const r of data.rects) {
+          const mark = document.createElement("div");
+          mark.className = "pdf-highlight-rect";
+          mark.style.left = `${(r.x0 * 100).toFixed(3)}%`;
+          mark.style.top = `${(r.y0 * 100).toFixed(3)}%`;
+          mark.style.width = `${((r.x1 - r.x0) * 100).toFixed(3)}%`;
+          mark.style.height = `${((r.y1 - r.y0) * 100).toFixed(3)}%`;
+          frame.appendChild(mark);
+        }
+      }
+      stage.appendChild(frame);
+    } else {
+      const fallback = document.createElement("div");
+      fallback.className = "pdf-fallback-text";
+      fallback.textContent = data.page_text || "Original PDF file is not stored for this older upload.";
+      stage.appendChild(fallback);
+    }
+
+    container.appendChild(stage);
+  }
+
+  function renderReviewDesk() {
+    reviewDeskAreaEl.innerHTML = "";
 
     if (reviewQuestions.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "card empty-state";
+      const done = document.createElement("div");
+      done.className = "desk-done-card";
+      const eyebrow = document.createElement("p");
+      eyebrow.className = "eyebrow";
+      eyebrow.textContent = "Review Desk";
       const h2 = document.createElement("h2");
-      h2.textContent = "No questions match this filter";
       const p = document.createElement("p");
-      p.textContent =
-        reviewStatusFilter === "all"
-          ? "Generate questions from a PDF first, then come back here to approve, edit, or reject them."
-          : `There are no ${reviewStatusFilter} questions right now.`;
-      empty.appendChild(h2);
-      empty.appendChild(p);
-      reviewListEl.appendChild(empty);
+      p.className = "empty-lead";
+
+      if (reviewStatusFilter === "pending") {
+        h2.textContent = "All pending questions reviewed";
+        p.textContent = "Every question in this view has been approved or rejected. You're ready to start a test with your approved questions.";
+      } else {
+        h2.textContent = "No questions match this filter";
+        p.textContent = "Generate questions from a PDF in Sources, or adjust the PDF, page, or status filters above.";
+      }
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-primary";
+      btn.textContent = "Start test";
+      btn.addEventListener("click", () => {
+        if (reviewDocFilter) testDocFilter = reviewDocFilter;
+        switchTab("test");
+        startTest();
+      });
+
+      done.appendChild(eyebrow);
+      done.appendChild(h2);
+      done.appendChild(p);
+      done.appendChild(btn);
+      reviewDeskAreaEl.appendChild(done);
       return;
     }
 
-    for (const q of reviewQuestions) {
-      const card = document.createElement("article");
-      card.className = `review-card status-${q.review_status}`;
+    const q = reviewQuestions[reviewIndex];
+    const split = document.createElement("div");
+    split.className = "desk-split";
 
-      const left = document.createElement("div");
-      left.className = "review-left";
+    const left = document.createElement("article");
+    left.className = "desk-question-pane";
 
-      const meta = document.createElement("div");
-      meta.className = "question-meta";
+    // Touch swipe: right = Approve, left = Reject (disabled while editing)
+    let touchStartX = null;
+    left.addEventListener("touchstart", (e) => {
+      if (editingQuestionId !== null) return;
+      touchStartX = e.changedTouches[0].clientX;
+    }, { passive: true });
+    left.addEventListener("touchend", (e) => {
+      if (editingQuestionId !== null || touchStartX === null) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      touchStartX = null;
+      if (dx > 75) {
+        submitQuestionReview(q.id, { review_status: "approved" }, `Approved question on Page ${q.page_number}.`, { advanceNext: true });
+      } else if (dx < -75) {
+        submitQuestionReview(q.id, { review_status: "rejected" }, `Rejected question on Page ${q.page_number}.`, { advanceNext: true });
+      }
+    }, { passive: true });
 
-      const typeBadge = document.createElement("span");
-      typeBadge.className = "badge badge-info";
-      typeBadge.textContent = q.question_type === "mcq" ? "MCQ" : "Fill in the blank";
+    // Top navigation row
+    const nav = document.createElement("div");
+    nav.className = "desk-nav-row";
 
-      const pageBadge = document.createElement("span");
-      pageBadge.className = "badge badge-neutral";
-      pageBadge.textContent = `Page ${q.page_number} · Unit ${q.unit_index}`;
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "btn btn-secondary btn-small";
+    prevBtn.textContent = "← Prev";
+    prevBtn.disabled = reviewIndex === 0;
+    prevBtn.addEventListener("click", () => {
+      editingQuestionId = null;
+      reviewIndex -= 1;
+      renderReviewDesk();
+    });
 
-      meta.appendChild(typeBadge);
-      meta.appendChild(pageBadge);
-      meta.appendChild(createReviewBadge(q.review_status));
-      left.appendChild(meta);
+    const pos = document.createElement("span");
+    pos.className = "desk-position";
+    pos.textContent = `${reviewIndex + 1} of ${reviewQuestions.length}`;
 
-      if (editingQuestionId === q.id) {
-        const form = document.createElement("div");
-        form.className = "edit-form";
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "btn btn-secondary btn-small";
+    nextBtn.textContent = "Next →";
+    nextBtn.disabled = reviewIndex >= reviewQuestions.length - 1;
+    nextBtn.addEventListener("click", () => {
+      editingQuestionId = null;
+      reviewIndex += 1;
+      renderReviewDesk();
+    });
 
-        const qField = document.createElement("label");
-        qField.className = "edit-field";
-        qField.textContent = "Question text";
-        const qInput = document.createElement("textarea");
-        qInput.value = q.question_text;
-        qField.appendChild(qInput);
-        form.appendChild(qField);
+    nav.appendChild(prevBtn);
+    nav.appendChild(pos);
+    nav.appendChild(nextBtn);
+    left.appendChild(nav);
 
-        let optInputs = [];
-        if (q.question_type === "mcq") {
-          const optsLabel = document.createElement("span");
-          optsLabel.className = "edit-field";
-          optsLabel.textContent = "Options (at least 2)";
-          form.appendChild(optsLabel);
-          const currentOpts = q.options.length > 0 ? q.options : ["", "", "", ""];
-          optInputs = currentOpts.map((optVal, i) => {
-            const input = document.createElement("input");
-            input.type = "text";
-            input.value = optVal;
-            input.placeholder = `Option ${String.fromCharCode(65 + i)}`;
-            form.appendChild(input);
-            return input;
-          });
-        }
+    const meta = document.createElement("div");
+    meta.className = "question-meta";
+    const typeBadge = document.createElement("span");
+    typeBadge.className = "badge";
+    typeBadge.textContent = q.question_type === "mcq" ? "MCQ" : "Fill in the blank";
+    const pageBadge = document.createElement("span");
+    pageBadge.className = "badge";
+    pageBadge.textContent = `Page ${q.page_number} · Unit ${q.unit_index}`;
+    meta.appendChild(typeBadge);
+    meta.appendChild(pageBadge);
+    meta.appendChild(createReviewBadge(q.review_status));
+    left.appendChild(meta);
 
-        const ansField = document.createElement("label");
-        ansField.className = "edit-field";
-        ansField.textContent = "Answer";
-        const ansInput = document.createElement("input");
-        ansInput.type = "text";
-        ansInput.value = q.answer_text;
-        ansField.appendChild(ansInput);
-        form.appendChild(ansField);
+    if (editingQuestionId === q.id) {
+      const form = document.createElement("div");
+      form.className = "edit-form";
 
-        const actions = document.createElement("div");
-        actions.className = "review-actions";
+      const qField = document.createElement("label");
+      qField.className = "edit-field";
+      qField.textContent = "Question text";
+      const qInput = document.createElement("textarea");
+      qInput.rows = 3;
+      qInput.value = q.question_text;
+      qField.appendChild(qInput);
+      form.appendChild(qField);
 
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "btn btn-primary btn-small";
-        saveBtn.textContent = "Save";
-        saveBtn.addEventListener("click", () => {
-          const payload = {
-            question_text: qInput.value,
-            answer_text: ansInput.value,
-          };
-          if (q.question_type === "mcq") {
-            payload.options = optInputs.map((i) => i.value);
-          }
-          submitQuestionReview(q.id, payload, `Saved edits to question #${q.id}.`);
+      let optInputs = [];
+      if (q.question_type === "mcq") {
+        const optsLabel = document.createElement("span");
+        optsLabel.className = "edit-field";
+        optsLabel.textContent = "Options (at least 2)";
+        form.appendChild(optsLabel);
+        const currentOpts = q.options.length > 0 ? q.options : ["", "", "", ""];
+        optInputs = currentOpts.map((optVal, i) => {
+          const input = document.createElement("input");
+          input.type = "text";
+          input.value = optVal;
+          input.placeholder = `Option ${String.fromCharCode(65 + i)}`;
+          form.appendChild(input);
+          return input;
         });
-
-        const saveApproveBtn = document.createElement("button");
-        saveApproveBtn.type = "button";
-        saveApproveBtn.className = "btn btn-approve btn-small";
-        saveApproveBtn.textContent = "Save & Approve";
-        saveApproveBtn.addEventListener("click", () => {
-          const payload = {
-            review_status: "approved",
-            question_text: qInput.value,
-            answer_text: ansInput.value,
-          };
-          if (q.question_type === "mcq") {
-            payload.options = optInputs.map((i) => i.value);
-          }
-          submitQuestionReview(q.id, payload, `Saved and approved question #${q.id}.`);
-        });
-
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "btn btn-secondary btn-small";
-        cancelBtn.textContent = "Cancel";
-        cancelBtn.addEventListener("click", () => {
-          editingQuestionId = null;
-          renderReviewList();
-        });
-
-        actions.appendChild(saveBtn);
-        actions.appendChild(saveApproveBtn);
-        actions.appendChild(cancelBtn);
-        form.appendChild(actions);
-        left.appendChild(form);
-      } else {
-        const qText = document.createElement("p");
-        qText.className = "question-text";
-        qText.textContent = q.question_text;
-        left.appendChild(qText);
-
-        if (q.question_type === "mcq" && Array.isArray(q.options) && q.options.length > 0) {
-          const list = document.createElement("ol");
-          list.className = "question-options";
-          list.type = "A";
-          for (const opt of q.options) {
-            const li = document.createElement("li");
-            li.textContent = opt;
-            list.appendChild(li);
-          }
-          left.appendChild(list);
-        }
-
-        const ans = document.createElement("p");
-        ans.className = "answer-value";
-        ans.textContent = `Answer: ${q.answer_text}`;
-        left.appendChild(ans);
-
-        const actions = document.createElement("div");
-        actions.className = "review-actions";
-
-        if (q.review_status !== "approved") {
-          const approveBtn = document.createElement("button");
-          approveBtn.type = "button";
-          approveBtn.className = "btn btn-approve btn-small";
-          approveBtn.textContent = "Approve";
-          approveBtn.addEventListener("click", () =>
-            submitQuestionReview(
-              q.id,
-              { review_status: "approved" },
-              `Approved question on Page ${q.page_number}.`
-            )
-          );
-          actions.appendChild(approveBtn);
-        }
-
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "btn btn-secondary btn-small";
-        editBtn.textContent = "Edit";
-        editBtn.addEventListener("click", () => {
-          editingQuestionId = q.id;
-          renderReviewList();
-        });
-        actions.appendChild(editBtn);
-
-        if (q.review_status !== "rejected") {
-          const rejectBtn = document.createElement("button");
-          rejectBtn.type = "button";
-          rejectBtn.className = "btn btn-danger-outline btn-small";
-          rejectBtn.textContent = "Reject";
-          rejectBtn.addEventListener("click", () =>
-            submitQuestionReview(
-              q.id,
-              { review_status: "rejected" },
-              `Rejected question on Page ${q.page_number}.`
-            )
-          );
-          actions.appendChild(rejectBtn);
-        }
-
-        left.appendChild(actions);
       }
 
-      const right = document.createElement("div");
-      right.className = "review-right";
+      const ansField = document.createElement("label");
+      ansField.className = "edit-field";
+      ansField.textContent = "Correct answer";
+      const ansInput = document.createElement("input");
+      ansInput.type = "text";
+      ansInput.value = q.answer_text;
+      ansField.appendChild(ansInput);
+      form.appendChild(ansField);
 
-      const heading = document.createElement("div");
-      heading.className = "source-quote-heading";
-      heading.textContent = `Source quote · Page ${q.page_number}${q.filename ? ` · ${q.filename}` : ""}`;
+      const quoteField = document.createElement("label");
+      quoteField.className = "edit-field";
+      quoteField.textContent = "Source quote (re-checked verbatim on this page)";
+      const quoteInput = document.createElement("textarea");
+      quoteInput.rows = 3;
+      quoteInput.value = q.supporting_quote;
+      quoteField.appendChild(quoteInput);
+      form.appendChild(quoteField);
 
-      const quoteBody = document.createElement("blockquote");
-      quoteBody.className = "source-quote-body";
-      quoteBody.textContent = `"${q.supporting_quote}"`;
+      const actions = document.createElement("div");
+      actions.className = "review-actions";
 
-      right.appendChild(heading);
-      right.appendChild(quoteBody);
+      const buildPayload = (statusOverride = null) => {
+        const payload = {
+          question_text: qInput.value,
+          answer_text: ansInput.value,
+          supporting_quote: quoteInput.value,
+        };
+        if (q.question_type === "mcq") {
+          payload.options = optInputs.map((i) => i.value);
+        }
+        if (statusOverride) payload.review_status = statusOverride;
+        return payload;
+      };
 
-      card.appendChild(left);
-      card.appendChild(right);
-      reviewListEl.appendChild(card);
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn btn-primary";
+      saveBtn.textContent = "Save";
+      saveBtn.addEventListener("click", () =>
+        submitQuestionReview(q.id, buildPayload(), `Saved edits to Page ${q.page_number} question.`)
+      );
+
+      const saveApproveBtn = document.createElement("button");
+      saveApproveBtn.type = "button";
+      saveApproveBtn.className = "btn btn-approve";
+      saveApproveBtn.textContent = "Save & Approve";
+      saveApproveBtn.addEventListener("click", () =>
+        submitQuestionReview(
+          q.id,
+          buildPayload("approved"),
+          `Saved and approved Page ${q.page_number} question.`,
+          { advanceNext: true }
+        )
+      );
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-secondary";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        editingQuestionId = null;
+        renderReviewDesk();
+      });
+
+      actions.appendChild(saveBtn);
+      actions.appendChild(saveApproveBtn);
+      actions.appendChild(cancelBtn);
+      form.appendChild(actions);
+      left.appendChild(form);
+    } else {
+      const qText = document.createElement("p");
+      qText.className = "desk-q-text";
+      qText.textContent = q.question_text;
+      left.appendChild(qText);
+
+      if (q.question_type === "mcq" && Array.isArray(q.options) && q.options.length > 0) {
+        const list = document.createElement("ol");
+        list.className = "desk-options";
+        q.options.forEach((opt, i) => {
+          const li = document.createElement("li");
+          const isAns = opt.trim().toLowerCase() === q.answer_text.trim().toLowerCase();
+          li.className = isAns ? "desk-option is-answer" : "desk-option";
+          const key = document.createElement("span");
+          key.className = "desk-option-key";
+          key.textContent = String.fromCharCode(65 + i);
+          const span = document.createElement("span");
+          span.textContent = opt;
+          li.appendChild(key);
+          li.appendChild(span);
+          list.appendChild(li);
+        });
+        left.appendChild(list);
+      }
+
+      const ans = document.createElement("p");
+      ans.className = "answer-value";
+      ans.textContent = `Answer: ${q.answer_text}`;
+      left.appendChild(ans);
+
+      const quoteBlock = document.createElement("blockquote");
+      quoteBlock.className = "desk-quote-block";
+      const qLabel = document.createElement("span");
+      qLabel.className = "quote-label";
+      qLabel.textContent = `Source quote · Page ${q.page_number}`;
+      const qBody = document.createElement("span");
+      qBody.textContent = `"${q.supporting_quote}"`;
+      quoteBlock.appendChild(qLabel);
+      quoteBlock.appendChild(qBody);
+      left.appendChild(quoteBlock);
+
+      const actions = document.createElement("div");
+      actions.className = "desk-action-bar";
+
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "btn btn-approve";
+      approveBtn.textContent = "Approve (A)";
+      approveBtn.addEventListener("click", () =>
+        submitQuestionReview(
+          q.id,
+          { review_status: "approved" },
+          `Approved question on Page ${q.page_number}.`,
+          { advanceNext: true }
+        )
+      );
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-secondary";
+      editBtn.textContent = "Edit (E)";
+      editBtn.addEventListener("click", () => {
+        editingQuestionId = q.id;
+        renderReviewDesk();
+      });
+
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "btn btn-danger-outline";
+      rejectBtn.textContent = "Reject (R)";
+      rejectBtn.addEventListener("click", () =>
+        submitQuestionReview(
+          q.id,
+          { review_status: "rejected" },
+          `Rejected question on Page ${q.page_number}.`,
+          { advanceNext: true }
+        )
+      );
+
+      actions.appendChild(approveBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(rejectBtn);
+      left.appendChild(actions);
     }
+
+    const right = document.createElement("aside");
+    right.className = "desk-pdf-pane";
+    right.setAttribute("aria-label", `PDF page ${q.page_number} with highlighted quote`);
+
+    split.appendChild(left);
+    split.appendChild(right);
+    reviewDeskAreaEl.appendChild(split);
+
+    loadPdfHighlightInto(right, q);
   }
 
   function renderProgress(progress) {
@@ -1708,9 +2005,30 @@
   tabReviewBtn.addEventListener("click", () => switchTab("review"));
   tabTestBtn.addEventListener("click", () => switchTab("test"));
   function openEnvModal() {
+    clearElementBanner(envTestResultEl);
     envModalEl.classList.remove("hidden");
     llmStatusPillEl.setAttribute("aria-expanded", "true");
     envModalCloseBtn.focus();
+  }
+
+  async function runEnvConnectionTest() {
+    clearElementBanner(envTestResultEl);
+    envTestBtn.disabled = true;
+    envTestBtn.textContent = "Testing…";
+    try {
+      const res = await fetch("/api/config/test", { method: "POST" });
+      const data = await res.json();
+      if (data.ok) {
+        showElementBanner(envTestResultEl, data.message || "Connection succeeded.", "success");
+      } else {
+        showElementBanner(envTestResultEl, data.message || "Connection failed.", "error");
+      }
+    } catch (_err) {
+      showElementBanner(envTestResultEl, "Network error while testing connection.", "error");
+    } finally {
+      envTestBtn.disabled = false;
+      envTestBtn.textContent = "Test connection";
+    }
   }
 
   function closeEnvModal() {
@@ -1777,6 +2095,7 @@
     if (file) uploadPdfFromEmptyState(file);
   });
   llmStatusPillEl.addEventListener("click", openEnvModal);
+  envTestBtn.addEventListener("click", runEnvConnectionTest);
   envModalCloseBtn.addEventListener("click", closeEnvModal);
   envModalEl.addEventListener("click", (event) => {
     if (event.target === envModalEl) closeEnvModal();
@@ -1796,27 +2115,94 @@
 
   reviewDocFilterEl.addEventListener("change", () => {
     reviewDocFilter = reviewDocFilterEl.value;
+    reviewPageFilter = "";
+    reviewIndex = 0;
     editingQuestionId = null;
     fetchReviewQuestions();
   });
 
+  reviewPageFilterEl.addEventListener("change", () => {
+    reviewPageFilter = reviewPageFilterEl.value;
+    reviewIndex = 0;
+    editingQuestionId = null;
+    fetchReviewQuestions();
+  });
+
+  reviewUndoBtn.addEventListener("click", performUndo);
+
+  reviewStartTestBtn.addEventListener("click", () => {
+    if (reviewDocFilter) testDocFilter = reviewDocFilter;
+    switchTab("test");
+    startTest();
+  });
+
+  // Review Desk keyboard shortcuts (disabled while typing in inputs/textareas/selects)
+  document.addEventListener("keydown", (event) => {
+    if (activeTab !== "review") return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const tag = (event.target && event.target.tagName) ? event.target.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "textarea" || tag === "select" || event.target.isContentEditable) {
+      return;
+    }
+    if (editingQuestionId !== null) return;
+    const q = reviewQuestions[reviewIndex];
+    const key = event.key.toLowerCase();
+
+    if (key === "z") {
+      event.preventDefault();
+      performUndo();
+    } else if (event.key === "ArrowLeft" && reviewIndex > 0) {
+      event.preventDefault();
+      reviewIndex -= 1;
+      renderReviewDesk();
+    } else if (event.key === "ArrowRight" && reviewIndex < reviewQuestions.length - 1) {
+      event.preventDefault();
+      reviewIndex += 1;
+      renderReviewDesk();
+    } else if (q && key === "a") {
+      event.preventDefault();
+      submitQuestionReview(
+        q.id,
+        { review_status: "approved" },
+        `Approved question on Page ${q.page_number}.`,
+        { advanceNext: true }
+      );
+    } else if (q && key === "e") {
+      event.preventDefault();
+      editingQuestionId = q.id;
+      renderReviewDesk();
+    } else if (q && key === "r") {
+      event.preventDefault();
+      submitQuestionReview(
+        q.id,
+        { review_status: "rejected" },
+        `Rejected question on Page ${q.page_number}.`,
+        { advanceNext: true }
+      );
+    }
+  });
+
   rFilterAllBtn.addEventListener("click", () => {
     reviewStatusFilter = "all";
+    reviewIndex = 0;
     editingQuestionId = null;
     fetchReviewQuestions();
   });
   rFilterPendingBtn.addEventListener("click", () => {
     reviewStatusFilter = "pending";
+    reviewIndex = 0;
     editingQuestionId = null;
     fetchReviewQuestions();
   });
   rFilterApprovedBtn.addEventListener("click", () => {
     reviewStatusFilter = "approved";
+    reviewIndex = 0;
     editingQuestionId = null;
     fetchReviewQuestions();
   });
   rFilterRejectedBtn.addEventListener("click", () => {
     reviewStatusFilter = "rejected";
+    reviewIndex = 0;
     editingQuestionId = null;
     fetchReviewQuestions();
   });

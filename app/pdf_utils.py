@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+import re
 from typing import Any
 
 import pymupdf
@@ -72,3 +74,59 @@ def extract_pdf_pages(pdf_bytes: bytes) -> list[dict[str, Any]]:
             )
 
     return extracted
+
+
+def render_pdf_page_png(pdf_path: Path, page_number: int, dpi: int = 144) -> bytes:
+    """Render a 1-based page from a PDF file as PNG bytes."""
+    with pymupdf.open(pdf_path) as doc:
+        if page_number < 1 or page_number > doc.page_count:
+            raise PDFExtractionError(f"Page {page_number} is out of range.")
+        page = doc.load_page(page_number - 1)
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        return pix.tobytes("png")
+
+
+def find_quote_rects(pdf_path: Path, page_number: int, quote: str) -> dict[str, Any]:
+    """Locate exact supporting quote bounding boxes on a PDF page via PyMuPDF.
+
+    Returns normalized 0..1 coordinates. Never guesses or highlights a wrong location.
+    """
+    clean_quote = re.sub(r"\s+", " ", (quote or "")).strip()
+    if not clean_quote:
+        return {"has_pdf": True, "found": False, "rects": []}
+
+    with pymupdf.open(pdf_path) as doc:
+        if page_number < 1 or page_number > doc.page_count:
+            return {"has_pdf": True, "found": False, "rects": []}
+
+        page = doc.load_page(page_number - 1)
+        rect = page.rect
+        w, h = float(rect.width), float(rect.height)
+        if w <= 0 or h <= 0:
+            return {"has_pdf": True, "found": False, "rects": []}
+
+        flags = getattr(pymupdf, "TEXT_DEHYPHENATE", 0)
+        hits = page.search_for(clean_quote, flags=flags)
+        if not hits:
+            # Try exact raw quote string as fallback
+            hits = page.search_for(quote.strip())
+
+        if not hits:
+            return {"has_pdf": True, "found": False, "rects": [], "page_width": w, "page_height": h}
+
+        normalized = [
+            {
+                "x0": max(0.0, min(1.0, float(r.x0) / w)),
+                "y0": max(0.0, min(1.0, float(r.y0) / h)),
+                "x1": max(0.0, min(1.0, float(r.x1) / w)),
+                "y1": max(0.0, min(1.0, float(r.y1) / h)),
+            }
+            for r in hits
+        ]
+        return {
+            "has_pdf": True,
+            "found": True,
+            "rects": normalized,
+            "page_width": w,
+            "page_height": h,
+        }

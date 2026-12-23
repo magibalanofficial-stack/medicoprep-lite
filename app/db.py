@@ -391,9 +391,25 @@ def _row_to_question(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def get_uploads_dir() -> Path:
+    uploads = DB_PATH.parent / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    return uploads
+
+
+def get_page_text(doc_id: int, page_number: int) -> str | None:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT text_content FROM pages WHERE document_id = ? AND page_number = ?",
+            (doc_id, page_number),
+        ).fetchone()
+    return str(row["text_content"]) if row is not None else None
+
+
 def list_questions(
     doc_id: int | None = None,
     review_status: str | None = None,
+    page_number: int | None = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -403,6 +419,9 @@ def list_questions(
     if review_status is not None:
         clauses.append("q.review_status = ?")
         params.append(review_status)
+    if page_number is not None:
+        clauses.append("q.page_number = ?")
+        params.append(page_number)
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with get_connection() as conn:
@@ -465,28 +484,52 @@ def update_question_review(
     question_text: str,
     options: list[str],
     answer_text: str,
-    reviewed_at: str,
+    reviewed_at: str | None,
+    supporting_quote: str | None = None,
 ) -> dict[str, Any] | None:
     with get_connection() as conn:
-        cursor = conn.execute(
-            """
-            UPDATE questions
-            SET review_status = ?,
-                question_text = ?,
-                options_json = ?,
-                answer_text = ?,
-                reviewed_at = ?
-            WHERE id = ?
-            """,
-            (
-                review_status,
-                question_text,
-                json.dumps(options),
-                answer_text,
-                reviewed_at,
-                question_id,
-            ),
-        )
+        if supporting_quote is not None:
+            cursor = conn.execute(
+                """
+                UPDATE questions
+                SET review_status = ?,
+                    question_text = ?,
+                    options_json = ?,
+                    answer_text = ?,
+                    supporting_quote = ?,
+                    reviewed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    review_status,
+                    question_text,
+                    json.dumps(options),
+                    answer_text,
+                    supporting_quote,
+                    reviewed_at,
+                    question_id,
+                ),
+            )
+        else:
+            cursor = conn.execute(
+                """
+                UPDATE questions
+                SET review_status = ?,
+                    question_text = ?,
+                    options_json = ?,
+                    answer_text = ?,
+                    reviewed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    review_status,
+                    question_text,
+                    json.dumps(options),
+                    answer_text,
+                    reviewed_at,
+                    question_id,
+                ),
+            )
         if cursor.rowcount == 0:
             return None
     return get_question(question_id)
@@ -1202,4 +1245,12 @@ def save_page_questions(
 def delete_document(doc_id: int) -> bool:
     with get_connection() as conn:
         cursor = conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
-        return cursor.rowcount > 0
+        deleted = cursor.rowcount > 0
+    if deleted:
+        pdf_file = DB_PATH.parent / "uploads" / f"{doc_id}.pdf"
+        if pdf_file.is_file():
+            try:
+                pdf_file.unlink()
+            except OSError:
+                pass
+    return deleted

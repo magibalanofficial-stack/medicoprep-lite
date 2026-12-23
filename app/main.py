@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -15,8 +15,10 @@ from app.db import (
     delete_document,
     get_document,
     get_document_map,
+    get_page_text,
     get_progress_summary,
     get_question,
+    get_uploads_dir,
     grade_and_record_test,
     init_db,
     list_approved_questions_for_test,
@@ -26,8 +28,20 @@ from app.db import (
     save_page_questions,
     update_question_review,
 )
-from app.pdf_utils import MAX_PAGES, PDFExtractionError, extract_pdf_pages
-from app.question_gen import QuestionGenerationError, generate_questions_for_page
+from app.pdf_utils import (
+    MAX_PAGES,
+    PDFExtractionError,
+    extract_pdf_pages,
+    find_quote_rects,
+    render_pdf_page_png,
+)
+from app.question_gen import (
+    QuestionGenerationError,
+    generate_questions_for_page,
+    is_quote_on_page,
+    normalize_whitespace,
+    test_llm_connection,
+)
 
 
 class QuestionReviewUpdate(BaseModel):
@@ -35,6 +49,9 @@ class QuestionReviewUpdate(BaseModel):
     question_text: str | None = None
     options: list[str] | None = None
     answer_text: str | None = None
+    supporting_quote: str | None = None
+    reviewed_at: str | None = None
+    is_undo: bool = False
 
 
 class TestAnswerSubmission(BaseModel):
@@ -75,6 +92,15 @@ def health_check() -> dict[str, str]:
 @app.get("/api/config/status")
 def api_config_status() -> dict[str, object]:
     return get_config_status()
+
+
+@app.post("/api/config/test")
+def api_test_config() -> dict[str, object]:
+    try:
+        config = load_llm_config()
+    except ConfigError as exc:
+        return {"ok": False, "model": None, "message": str(exc)}
+    return test_llm_connection(config)
 
 
 @app.get("/api/documents")
@@ -127,6 +153,7 @@ def api_generate_questions(
     questions_saved = 0
     questions_rejected = 0
     errors: list[str] = []
+    failed_page: dict[str, object] | None = None
 
     for page in target_pages:
         pnum = page["page_number"]
@@ -144,7 +171,9 @@ def api_generate_questions(
                 config=config,
             )
         except QuestionGenerationError as exc:
-            errors.append(f"Page {pnum}: {exc}")
+            reason = str(exc)
+            errors.append(f"Page {pnum}: {reason}")
+            failed_page = {"page_number": pnum, "reason": reason}
             # Stop on API/rate-limit failure so already-completed pages stay saved
             # and the user can resume cleanly without hammering the API.
             break
@@ -176,6 +205,7 @@ def api_generate_questions(
         "questions_saved": questions_saved,
         "questions_rejected": questions_rejected,
         "errors": errors,
+        "failed_page": failed_page,
         "document": updated_doc,
     }
 
@@ -199,7 +229,52 @@ async def api_upload_document(file: UploadFile = File(...)) -> dict[str, object]
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     uploaded_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    return save_document(filename=filename, uploaded_at=uploaded_at, pages=pages)
+    saved_doc = save_document(filename=filename, uploaded_at=uploaded_at, pages=pages)
+    # Persist the original PDF file so Review Desk & Exam Mode can render real pages
+    # and compute exact PyMuPDF quote highlights.
+    pdf_path = get_uploads_dir() / f"{saved_doc['id']}.pdf"
+    pdf_path.write_bytes(pdf_bytes)
+    return saved_doc
+
+
+@app.get("/api/documents/{doc_id}/pages/{page_number}/image")
+def api_get_page_image(doc_id: int, page_number: int) -> Response:
+    pdf_path = get_uploads_dir() / f"{doc_id}.pdf"
+    if not pdf_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Original PDF file is not stored for this document.",
+        )
+    try:
+        png_bytes = render_pdf_page_png(pdf_path, page_number, dpi=144)
+    except PDFExtractionError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(content=png_bytes, media_type="image/png")
+
+
+@app.get("/api/questions/{question_id}/highlight")
+def api_get_question_highlight(question_id: int) -> dict[str, object]:
+    question = get_question(question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found.")
+
+    doc_id = question["document_id"]
+    pnum = question["page_number"]
+    page_text = get_page_text(doc_id, pnum) or ""
+    pdf_path = get_uploads_dir() / f"{doc_id}.pdf"
+    if not pdf_path.is_file():
+        return {
+            "has_pdf": False,
+            "found": False,
+            "rects": [],
+            "image_url": None,
+            "page_text": page_text,
+        }
+
+    result = find_quote_rects(pdf_path, pnum, question["supporting_quote"])
+    result["image_url"] = f"/api/documents/{doc_id}/pages/{pnum}/image"
+    result["page_text"] = page_text
+    return result
 
 
 @app.delete("/api/documents/{doc_id}")
@@ -213,6 +288,7 @@ def api_delete_document(doc_id: int) -> dict[str, bool]:
 @app.get("/api/questions")
 def api_list_questions(
     document_id: int | None = Query(default=None, ge=1),
+    page_number: int | None = Query(default=None, ge=1),
     status: str | None = Query(default=None),
 ) -> dict[str, object]:
     valid_statuses = {"pending", "approved", "rejected"}
@@ -223,17 +299,28 @@ def api_list_questions(
         )
 
     all_matching_doc = list_questions(doc_id=document_id, review_status=None)
+    available_pages = sorted({q["page_number"] for q in all_matching_doc})
+
     counts = {"pending": 0, "approved": 0, "rejected": 0}
     for q in all_matching_doc:
         if q["review_status"] in counts:
             counts[q["review_status"]] += 1
 
-    questions = (
-        [q for q in all_matching_doc if q["review_status"] == status]
-        if status is not None
-        else all_matching_doc
-    )
-    return {"questions": questions, "counts": counts}
+    filtered = all_matching_doc
+    if page_number is not None:
+        filtered = [q for q in filtered if q["page_number"] == page_number]
+    if status is not None:
+        filtered = [q for q in filtered if q["review_status"] == status]
+
+    total_count = len(all_matching_doc)
+    reviewed_count = counts["approved"] + counts["rejected"]
+    return {
+        "questions": filtered,
+        "counts": counts,
+        "pages": available_pages,
+        "total_count": total_count,
+        "reviewed_count": reviewed_count,
+    }
 
 
 @app.patch("/api/questions/{question_id}")
@@ -268,6 +355,18 @@ def api_update_question(
     if not new_answer:
         raise HTTPException(status_code=400, detail="Answer text cannot be empty.")
 
+    new_quote = existing["supporting_quote"]
+    if payload.supporting_quote is not None:
+        candidate_quote = normalize_whitespace(payload.supporting_quote)
+        if candidate_quote != normalize_whitespace(existing["supporting_quote"]):
+            page_text = get_page_text(existing["document_id"], existing["page_number"]) or ""
+            if not is_quote_on_page(candidate_quote, page_text):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Edited quote was not found verbatim on this page. Please copy an exact phrase from the page.",
+                )
+            new_quote = candidate_quote
+
     if existing["question_type"] == "mcq":
         raw_options = payload.options if payload.options is not None else existing["options"]
         new_options = [opt.strip() for opt in raw_options if opt.strip()]
@@ -290,7 +389,11 @@ def api_update_question(
     else:
         new_options = []
 
-    reviewed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if payload.is_undo:
+        reviewed_at = payload.reviewed_at
+    else:
+        reviewed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
     updated = update_question_review(
         question_id=question_id,
         review_status=new_status,
@@ -298,6 +401,7 @@ def api_update_question(
         options=new_options,
         answer_text=new_answer,
         reviewed_at=reviewed_at,
+        supporting_quote=new_quote,
     )
     assert updated is not None
     return updated
